@@ -90,12 +90,13 @@ fn chain_preview_stop(chain: tauri::State<'_, Chain>) {
 
 /// What the Psiphon carrier is doing, including the exit countries it has.
 ///
-/// The country list is Psiphon's own answer rather than a table of ours, so it
-/// is empty until the first successful connect -- which is honest: we do not
-/// know what it has until it tells us. The screen says "best available" until
-/// then rather than offering countries it cannot promise.
+/// The country list is Psiphon's own answer rather than a table of ours. Until
+/// Psiphon has run in this session it is the answer it last gave, or failing
+/// that the countries in the bundled server list -- see
+/// [`psiphon::Psiphon::ensure_regions`].
 #[tauri::command]
-fn psiphon_status(psiphon: tauri::State<'_, psiphon::Psiphon>) -> psiphon::PsiphonSnapshot {
+fn psiphon_status(app: AppHandle, psiphon: tauri::State<'_, psiphon::Psiphon>) -> psiphon::PsiphonSnapshot {
+    psiphon.ensure_regions(&app);
     psiphon.snapshot()
 }
 

@@ -1137,7 +1137,13 @@ function CarrierPanel({
                 className="h-9 rounded-md border border-input bg-background px-2 text-[13px]"
               >
                 <option value="">{t("Best available")}</option>
-                {regions.map((region) => (
+                {/* A pinned country missing from the list still shows as pinned:
+                    otherwise the picker reads "Best available" while Psiphon
+                    waits on that one country. */}
+                {(profile.psiphon.egressRegion && !regions.includes(profile.psiphon.egressRegion)
+                  ? [profile.psiphon.egressRegion, ...regions]
+                  : regions
+                ).map((region) => (
                   <option key={region} value={region}>
                     {region}
                   </option>

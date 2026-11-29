@@ -334,9 +334,8 @@ export async function chainStatus(): Promise<ChainStatus> {
 /**
  * What the Psiphon carrier is doing, including every exit country it has.
  *
- * The country list is Psiphon's own answer, so it is empty until the first
- * successful connect. The screen offers "best available" until then rather than
- * naming countries it cannot promise.
+ * The country list is Psiphon's own answer: the one it gave last, or before it
+ * has ever run, the countries in the bundled server list.
  */
 export async function psiphonStatus(): Promise<PsiphonSnapshot> {
   requireDesktop();
