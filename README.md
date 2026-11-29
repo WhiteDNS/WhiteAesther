@@ -42,7 +42,7 @@ Builds use the pinned Android Aether 2.4 source with desktop adapters, including
 
 ```sh
 git clone https://github.com/WhiteDNS/WhiteAestherMobile.git aether-source
-git -C aether-source checkout --detach 64f926c90f7c5054507c25f25051ce3e9660d3da
+git -C aether-source checkout --detach 69137b169e0988aacb2e466092da67a62ebd255b
 node scripts/prepare-core.mjs --checkout aether-source --destination aether-core
 cargo build --release --locked --manifest-path aether-core/aether/Cargo.toml
 ```

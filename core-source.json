@@ -1,7 +1,7 @@
 {
   "repository": "WhiteDNS/WhiteAestherMobile",
   "version": "2.4.0",
-  "revision": "64f926c90f7c5054507c25f25051ce3e9660d3da",
+  "revision": "69137b169e0988aacb2e466092da67a62ebd255b",
   "sourceDirectory": "native/aether",
   "overlays": [
     {
