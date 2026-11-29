@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Adapted from bia-pain-bache/BPB-VPN worker/worker.js, commit 381df1270e3b81feaa7a878603ae049cf79a560f.
 // Changes: destination validation, bounded header buffering, awaited TCP setup, user relay first, then public NAT64 fallback
-// across every gateway in turn, with a connect timeout.
+// across every gateway in turn, with a connect timeout; no failure escapes the handler as error 1101.
 import { connect } from 'cloudflare:sockets';
 
 const WS_READY_STATE_OPEN = 1;
@@ -9,15 +9,17 @@ const WS_READY_STATE_CLOSING = 2;
 
 export default {
     async fetch(request, env, ctx) {
+        // Awaited, not returned: a returned promise that rejects skips this catch,
+        // and Cloudflare answers that request with error 1101.
         try {
             const settings = readSettings(env);
             if (!settings) return new Response('Not found', { status: 404 });
 
             const upgrade = request.headers.get('Upgrade');
             if (upgrade && upgrade.toLowerCase() === 'websocket') {
-                return vOverWS(request, settings);
+                return await vOverWS(request, settings);
             }
-            return fallback(request, settings);
+            return await fallback(request, settings);
         } catch {
             return new Response('Internal error', { status: 500 });
         }
@@ -50,7 +52,8 @@ async function fallback(request, settings) {
             url.protocol = target.protocol;
             url.hostname = target.hostname;
             url.port = target.port;
-            return fetch(new Request(url, request));
+            // Awaited so an unreachable fallback site gets the default page, not 1101.
+            return await fetch(new Request(url, request));
         } catch {
             // Fall through to the default page.
         }
@@ -219,8 +222,9 @@ async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawCli
         try {
             remoteSocketToWS(await fallbacks[index](), webSocket, responseHeader, next);
         } catch (error) {
+            // close() throws on an already-closed socket or a reason over 123 bytes.
             if (next) await next();
-            else webSocket.close(1011, `Retry failed: ${error && error.message || error}`);
+            else safeCloseWebSocket(webSocket);
         }
     }
 
@@ -288,14 +292,17 @@ function makeReadableWebSocketStream(webSocket, earlyDataHeader) {
     let cancelled = false;
     return new ReadableStream({
         start(controller) {
+            // Each call throws once the stream has closed or errored; uncaught in a
+            // listener, that is an exception in the Worker for every late frame.
+            const safely = (step) => { try { step(); } catch { } };
             webSocket.addEventListener('message', (event) => {
-                if (!cancelled) controller.enqueue(event.data);
+                if (!cancelled) safely(() => controller.enqueue(event.data));
             });
             webSocket.addEventListener('close', () => {
                 safeCloseWebSocket(webSocket);
-                if (!cancelled) controller.close();
+                if (!cancelled) safely(() => controller.close());
             });
-            webSocket.addEventListener('error', (err) => controller.error(err));
+            webSocket.addEventListener('error', (err) => safely(() => controller.error(err)));
 
             const { earlyData, error } = base64ToArrayBuffer(earlyDataHeader);
             if (error) controller.error(error);

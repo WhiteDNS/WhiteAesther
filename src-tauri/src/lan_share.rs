@@ -17,7 +17,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -31,6 +31,39 @@ use crate::http_bridge::socks5_connect;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// A request line plus headers. Anything larger is not a proxy request.
 const MAX_HEADER_BYTES: usize = 32 * 1024;
+/// Connections served at once. Each costs two threads, and the door is open to
+/// a whole network: without a ceiling one misbehaving device can exhaust them.
+const MAX_CLIENTS: usize = 256;
+
+/// Whether a destination is this machine itself.
+///
+/// The chain sends loopback DIRECT, which is right for this machine's own
+/// programs and wrong for a visitor: forwarded, it would hand any device on the
+/// network the services here that listen on loopback precisely so that nothing
+/// else can reach them -- the carriers' own unauthenticated SOCKS listeners
+/// among them.
+fn is_this_machine(host: &str) -> bool {
+    let host = host.trim().trim_end_matches('.');
+    if host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(address) => {
+            let address = address.to_canonical();
+            address.is_loopback() || address.is_unspecified()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Releases a client slot however the connection ends.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// What the user asked for, kept in the profile so it survives a restart.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -199,6 +232,7 @@ pub fn start(
     let accept_stop = stop.clone();
     let accept_carrier = carrier.clone();
     let accept_credentials = credentials.clone();
+    let active = Arc::new(AtomicUsize::new(0));
     thread::Builder::new()
         .name("whiteaesther-lan-share".into())
         .spawn(move || {
@@ -207,9 +241,16 @@ pub fn start(
                     return;
                 }
                 let Ok(client) = client else { continue };
+                if active.fetch_add(1, Ordering::SeqCst) >= MAX_CLIENTS {
+                    // Dropped, which closes it: refused rather than queued.
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    continue;
+                }
+                let slot = Slot(active.clone());
                 let carrier = accept_carrier.clone();
                 let credentials = accept_credentials.clone();
                 thread::spawn(move || {
+                    let _slot = slot;
                     let to = carrier.lock().map(|held| *held).ok();
                     if let Some(to) = to {
                         // A failed exchange closes that connection and nothing
@@ -300,6 +341,10 @@ fn serve_socks5(
     let mut port = [0_u8; 2];
     client.read_exact(&mut port)?;
     let port = u16::from_be_bytes(port);
+    if is_this_machine(&host) {
+        // 0x02: connection not allowed by ruleset.
+        return socks5_reply(&mut client, 0x02);
+    }
 
     let upstream = match socks5_connect(carrier, &host, port, HANDSHAKE_TIMEOUT) {
         Ok(upstream) => upstream,
@@ -384,6 +429,9 @@ fn serve_http(
         let Some((host, port)) = split_authority(&target, 443) else {
             return respond(&mut client, 400, "Bad Request");
         };
+        if is_this_machine(&host) {
+            return respond(&mut client, 403, "Forbidden");
+        }
         let upstream = match socks5_connect(carrier, &host, port, HANDSHAKE_TIMEOUT) {
             Ok(upstream) => upstream,
             Err(_) => return respond(&mut client, 502, "Bad Gateway"),
@@ -397,6 +445,9 @@ fn serve_http(
     let Some((host, port, path)) = split_absolute_uri(&target) else {
         return respond(&mut client, 400, "Bad Request");
     };
+    if is_this_machine(&host) {
+        return respond(&mut client, 403, "Forbidden");
+    }
     let mut upstream = match socks5_connect(carrier, &host, port, HANDSHAKE_TIMEOUT) {
         Ok(upstream) => upstream,
         Err(_) => return respond(&mut client, 502, "Bad Gateway"),
@@ -556,6 +607,16 @@ mod tests {
         assert!(settings.credentials().is_none());
         settings.password = "hunter2".into();
         assert_eq!(settings.credentials(), Some(("alex".into(), "hunter2".into())));
+    }
+
+    #[test]
+    fn a_visitor_cannot_reach_this_machines_loopback() {
+        for host in ["127.0.0.1", "127.8.9.1", "::1", "::ffff:127.0.0.1", "0.0.0.0", "::", "localhost", "LOCALHOST.", "api.localhost"] {
+            assert!(is_this_machine(host), "{host} must be refused");
+        }
+        for host in ["192.168.1.10", "example.com", "1.1.1.1", "2606:4700::1111", "localhost.example.com"] {
+            assert!(!is_this_machine(host), "{host} must be allowed");
+        }
     }
 
     #[test]

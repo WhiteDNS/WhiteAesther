@@ -50,7 +50,7 @@ const option = (name) => {
  * from Tor's manifest, never from whatever arrived. Versions can be two-part
  * (16.0) as well as three-part (15.0.23).
  */
-const VERSION = "16.0.1";
+const VERSION = "16.0.3";
 
 /**
  * Rust target triple to the bundle that serves it, with the SHA-256 Tor
@@ -73,19 +73,19 @@ const VERSION = "16.0.1";
 const BUNDLES = {
   "x86_64-pc-windows-msvc": {
     asset: `tor-expert-bundle-windows-x86_64-${VERSION}.tar.gz`,
-    sha256: "9eed3c3ff1fe43df034ce360196c9ec95472560d77ff55614d0cd5120edea27b",
+    sha256: "b70cabe2b93b5b1fd144466e42afaabe7a1a470228912657b3b5776e9cb7a9f1",
   },
   "x86_64-apple-darwin": {
     asset: `tor-expert-bundle-macos-x86_64-${VERSION}.tar.gz`,
-    sha256: "15464d99adc3bb4de1308260d79878336b04a1ac1aeff83e10f192de7d235946",
+    sha256: "57b86966733bc1abf7f2aedaad95a94f4dd79517bdadf9028260f2ac97204a8a",
   },
   "aarch64-apple-darwin": {
     asset: `tor-expert-bundle-macos-aarch64-${VERSION}.tar.gz`,
-    sha256: "0b7d022017c31e3f972d06465bcd7ac50feb66ac825547419a934914fe4bb156",
+    sha256: "0afc78ae11288edd5e5cbb6f3ca45ede0505f275aabd95ccccd620630ee59e28",
   },
   "x86_64-unknown-linux-gnu": {
     asset: `tor-expert-bundle-linux-x86_64-${VERSION}.tar.gz`,
-    sha256: "7039cb16060ab22e669852e55774d894b55f25ea8bd0ab7194d3478429a58725",
+    sha256: "a3fae0d3c263b81ba09e3446bd2af92bc9f8f6edf5bd8f16ab666c6140dc29f7",
   },
 };
 

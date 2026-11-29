@@ -28,6 +28,11 @@ pub enum ProxyBackup {
         enabled: bool,
         server: String,
         bypass: String,
+        /// The PAC script, when one was set. WinINET consults it before the
+        /// manual proxy, so it is taken away while the tunnel is up. Absent in
+        /// backups written before it was recorded, which then had none taken.
+        #[serde(default)]
+        auto_config_url: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     Macos { services: Vec<MacProxyService> },
@@ -36,6 +41,12 @@ pub enum ProxyBackup {
         mode: String,
         host: String,
         port: i64,
+    },
+    /// KDE Plasma's `kioslaverc`, as raw values: empty means the key was absent.
+    #[serde(rename_all = "camelCase")]
+    Kde {
+        proxy_type: String,
+        socks_proxy: String,
     },
 }
 
@@ -144,6 +155,10 @@ mod platform {
             enabled: key.get_value::<u32, _>("ProxyEnable").unwrap_or(0) != 0,
             server: key.get_value("ProxyServer").unwrap_or_default(),
             bypass: key.get_value("ProxyOverride").unwrap_or_default(),
+            auto_config_url: key
+                .get_value::<String, _>(AUTO_CONFIG_URL)
+                .ok()
+                .filter(|url| !url.is_empty()),
         })
     }
 
@@ -155,6 +170,10 @@ mod platform {
             &super::windows_proxy_server(targets.http),
             super::WINDOWS_BYPASS,
         )?;
+        // A PAC script outranks the manual proxy, so left in place it would
+        // send traffic wherever it says and around the tunnel. Its value is
+        // already in the backup written before this.
+        remove_auto_config(&key)?;
         notify();
         Ok(())
     }
@@ -164,14 +183,32 @@ mod platform {
             enabled,
             server,
             bypass,
+            auto_config_url,
         } = backup
         else {
             return Err("the saved proxy settings are not for Windows".into());
         };
         let key = settings_key(KEY_READ | KEY_WRITE)?;
         write(&key, u32::from(*enabled), server, bypass)?;
+        match auto_config_url {
+            Some(url) => key
+                .set_value(AUTO_CONFIG_URL, url)
+                .map_err(|error| format!("cannot restore the proxy script setting: {error}"))?,
+            None => remove_auto_config(&key)?,
+        }
         notify();
         Ok(())
+    }
+
+    const AUTO_CONFIG_URL: &str = "AutoConfigURL";
+
+    fn remove_auto_config(key: &RegKey) -> Result<(), String> {
+        match key.delete_value(AUTO_CONFIG_URL) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("cannot clear the proxy script setting: {error}"))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn write(key: &RegKey, enabled: u32, server: &str, bypass: &str) -> Result<(), String> {
@@ -282,7 +319,17 @@ mod platform {
 
     const SCHEMA: &str = "org.gnome.system.proxy";
 
+    fn on_kde() -> bool {
+        super::is_kde_desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+    }
+
     pub fn read() -> Result<ProxyBackup, String> {
+        if on_kde() {
+            return Ok(ProxyBackup::Kde {
+                proxy_type: kde::read("ProxyType")?,
+                socks_proxy: kde::read("socksProxy")?,
+            });
+        }
         Ok(ProxyBackup::Gnome {
             mode: super::unquote_gsettings(&gsettings(&["get", SCHEMA, "mode"])?),
             host: super::unquote_gsettings(&gsettings(&["get", &socks_schema(), "host"])?),
@@ -293,20 +340,95 @@ mod platform {
     }
 
     pub fn apply(targets: super::ProxyTargets) -> Result<(), String> {
+        if on_kde() {
+            kde::write("socksProxy", &super::kde_socks_value(targets.socks))?;
+            // 1: manual configuration.
+            kde::write("ProxyType", "1")?;
+            kde::notify();
+            return Ok(());
+        }
         gsettings(&["set", &socks_schema(), "host", &targets.socks.ip().to_string()])?;
         gsettings(&["set", &socks_schema(), "port", &targets.socks.port().to_string()])?;
         gsettings(&["set", SCHEMA, "mode", "manual"])?;
         Ok(())
     }
 
+    /// Restores by what the backup is, not by the desktop running now: the
+    /// session that crashed may not be the one recovering it.
     pub fn restore(backup: &ProxyBackup) -> Result<(), String> {
-        let ProxyBackup::Gnome { mode, host, port } = backup else {
-            return Err("the saved proxy settings are not for this desktop".into());
-        };
-        gsettings(&["set", &socks_schema(), "host", host])?;
-        gsettings(&["set", &socks_schema(), "port", &port.to_string()])?;
-        gsettings(&["set", SCHEMA, "mode", mode])?;
-        Ok(())
+        match backup {
+            ProxyBackup::Gnome { mode, host, port } => {
+                gsettings(&["set", &socks_schema(), "host", host])?;
+                gsettings(&["set", &socks_schema(), "port", &port.to_string()])?;
+                gsettings(&["set", SCHEMA, "mode", mode])?;
+                Ok(())
+            }
+            ProxyBackup::Kde { proxy_type, socks_proxy } => {
+                kde::restore("socksProxy", socks_proxy)?;
+                kde::restore("ProxyType", proxy_type)?;
+                kde::notify();
+                Ok(())
+            }
+            _ => Err("the saved proxy settings are not for this desktop".into()),
+        }
+    }
+
+    /// `kioslaverc`, through Plasma's own config tools, which every KDE
+    /// program and Chromium-based browsers on KDE read the proxy from.
+    mod kde {
+        use std::process::Command;
+
+        const FILE: &str = "kioslaverc";
+        const GROUP: &str = "Proxy Settings";
+
+        /// Plasma 6 names them with a 6, Plasma 5 with a 5.
+        fn tool(base: &str, args: &[&str]) -> Result<String, String> {
+            let mut last = String::new();
+            for version in ["6", "5"] {
+                match Command::new(format!("{base}{version}")).args(args).output() {
+                    Ok(output) if output.status.success() => {
+                        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+                    }
+                    Ok(output) => last = String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                    Err(_) => continue,
+                }
+            }
+            Err(if last.is_empty() {
+                format!("system proxy control on KDE needs {base}6 or {base}5, and neither is installed")
+            } else {
+                format!("{base} failed: {last}")
+            })
+        }
+
+        pub fn read(key: &str) -> Result<String, String> {
+            tool("kreadconfig", &["--file", FILE, "--group", GROUP, "--key", key])
+        }
+
+        pub fn write(key: &str, value: &str) -> Result<(), String> {
+            tool("kwriteconfig", &["--file", FILE, "--group", GROUP, "--key", key, value]).map(drop)
+        }
+
+        /// An empty value was an absent key, and is put back as one.
+        pub fn restore(key: &str, value: &str) -> Result<(), String> {
+            if value.is_empty() {
+                tool("kwriteconfig", &["--file", FILE, "--group", GROUP, "--key", key, "--delete"]).map(drop)
+            } else {
+                write(key, value)
+            }
+        }
+
+        /// Running KDE programs reread the file on this signal. Best effort:
+        /// without a session bus they pick it up when next started.
+        pub fn notify() {
+            let _ = Command::new("dbus-send")
+                .args([
+                    "--type=signal",
+                    "/KIO/Scheduler",
+                    "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+                    "string:",
+                ])
+                .output();
+        }
     }
 
     fn socks_schema() -> String {
@@ -331,7 +453,7 @@ mod platform {
 /// Loopback and private ranges never go through the tunnel: sending them there
 /// breaks local development servers and printers for no benefit.
 #[cfg(any(target_os = "windows", test))]
-const WINDOWS_BYPASS: &str = "<local>;localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*";
+const WINDOWS_BYPASS: &str = "<local>;localhost;127.*;[::1];10.*;172.16.*;172.17.*;172.18.*;172.19.*;172.20.*;172.21.*;172.22.*;172.23.*;172.24.*;172.25.*;172.26.*;172.27.*;172.28.*;172.29.*;172.30.*;172.31.*;192.168.*";
 
 /// WinINET's proxy list, naming the HTTP bridge for both schemes.
 ///
@@ -377,6 +499,18 @@ fn parse_mac_proxy(name: &str, output: &str) -> MacProxyService {
     }
 }
 
+/// `XDG_CURRENT_DESKTOP` is a colon-separated list, such as `ubuntu:KDE`.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn is_kde_desktop(desktops: &str) -> bool {
+    desktops.split(':').any(|name| name.eq_ignore_ascii_case("KDE"))
+}
+
+/// The proxy as `kioslaverc` writes it: scheme and host, a space, the port.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn kde_socks_value(socks: SocketAddr) -> String {
+    format!("socks://{} {}", socks.ip(), socks.port())
+}
+
 /// `gsettings get` quotes strings and leaves numbers bare.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn unquote_gsettings(value: &str) -> String {
@@ -401,7 +535,7 @@ mod tests {
 
     #[test]
     fn the_windows_bypass_keeps_local_traffic_off_the_tunnel() {
-        for expected in ["<local>", "localhost", "127.*", "192.168.*", "10.*"] {
+        for expected in ["<local>", "localhost", "127.*", "[::1]", "192.168.*", "10.*"] {
             assert!(WINDOWS_BYPASS.contains(expected), "missing bypass: {expected}");
         }
         assert!(!WINDOWS_BYPASS.contains(" "), "WinINET splits this list on semicolons only");
@@ -456,6 +590,11 @@ mod tests {
                 enabled: false,
                 server: String::new(),
                 bypass: "<local>".into(),
+                auto_config_url: Some("http://wpad.example/proxy.pac".into()),
+            },
+            ProxyBackup::Kde {
+                proxy_type: "0".into(),
+                socks_proxy: String::new(),
             },
             ProxyBackup::Macos {
                 services: vec![MacProxyService {
@@ -475,6 +614,25 @@ mod tests {
             let json = serde_json::to_vec(&backup).unwrap();
             assert_eq!(serde_json::from_slice::<ProxyBackup>(&json).unwrap(), backup);
         }
+    }
+
+    #[test]
+    fn a_windows_backup_from_before_pac_was_recorded_still_restores() {
+        let json = r#"{"platform":"windows","enabled":true,"server":"x:1","bypass":""}"#;
+        let ProxyBackup::Windows { auto_config_url, .. } = serde_json::from_str(json).unwrap() else {
+            panic!("a Windows backup");
+        };
+        assert_eq!(auto_config_url, None);
+    }
+
+    #[test]
+    fn kde_is_given_the_socks_listener_in_its_own_format() {
+        let socks: SocketAddr = "127.0.0.1:1819".parse().unwrap();
+        assert_eq!(kde_socks_value(socks), "socks://127.0.0.1 1819");
+        assert!(is_kde_desktop("KDE"));
+        assert!(is_kde_desktop("ubuntu:KDE"));
+        assert!(!is_kde_desktop("GNOME"));
+        assert!(!is_kde_desktop(""));
     }
 
     #[test]

@@ -128,7 +128,8 @@ WhiteAesther.
 
 `src-tauri/assets/worker.js` is the script WhiteAesther deploys to the user's own Cloudflare account.
 It is adapted from `bia-pain-bache/BPB-VPN` `worker/worker.js` at commit
-`381df1270e3b81feaa7a878603ae049cf79a560f` and is identical to the WhiteAestherMobile 1.15.1 asset.
+`381df1270e3b81feaa7a878603ae049cf79a560f`. It started as the WhiteAestherMobile 1.15.1 asset and
+has since been changed so that no failure inside the handler surfaces as Cloudflare error 1101.
 It runs on Cloudflare, not on this machine.
 
 - Upstream: <https://github.com/bia-pain-bache/BPB-VPN>

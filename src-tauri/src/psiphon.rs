@@ -235,6 +235,37 @@ impl Psiphon {
         lock(&self.inner.snapshot).clone()
     }
 
+    /// Fills an empty country list from what is already on disk.
+    ///
+    /// Psiphon names its countries only while it runs, and the automatic search
+    /// rarely gets as far as starting it, so waiting for it alone left the
+    /// picker empty for good. First the list it last gave, kept across
+    /// restarts; failing that, the countries in the bundled server list, which
+    /// is what tunnel-core itself starts from on a fresh install.
+    pub fn ensure_regions(&self, app: &AppHandle) {
+        if !lock(&self.inner.snapshot).available_regions.is_empty() {
+            return;
+        }
+        let remembered = regions_path(app)
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).ok())
+            .map(clean_regions)
+            .filter(|list| !list.is_empty());
+        let list = remembered.or_else(|| {
+            locate_server_list(app)
+                .ok()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .map(|text| regions_in_server_list(&text))
+        });
+        if let Some(list) = list {
+            let mut snapshot = lock(&self.inner.snapshot);
+            // Psiphon may have answered while the files were being read.
+            if snapshot.available_regions.is_empty() {
+                snapshot.available_regions = list;
+            }
+        }
+    }
+
     /// This carrier, when it is actually carrying traffic.
     ///
     /// `None` until a tunnel exists, not merely until the listener does -- see
@@ -330,12 +361,17 @@ impl Psiphon {
 
         {
             let mut snapshot = lock(&inner.snapshot);
+            // The regions carry over, as they do across a stop: emptied here,
+            // every reconnect and every change of exit country left the picker
+            // with nothing to offer until Psiphon answered again.
+            let available_regions = std::mem::take(&mut snapshot.available_regions);
             *snapshot = PsiphonSnapshot {
                 state: "connecting".into(),
                 status_message: Some(match settings.egress_region.trim() {
                     "" => "Finding a way out".into(),
                     region => format!("Finding a way out through {region}"),
                 }),
+                available_regions,
                 ..PsiphonSnapshot::default()
             };
         }
@@ -523,10 +559,21 @@ fn spawn_notice_reader(
 /// test that reimplements the logic it is checking passes while production
 /// drifts away from it.
 fn apply_notice(app: &AppHandle, inner: &Arc<Inner>, notice: &Notice) {
-    let reportable = {
+    let (reportable, regions) = {
         let mut snapshot = lock(&inner.snapshot);
-        apply_notice_to_snapshot(&mut snapshot, notice)
+        let reportable = apply_notice_to_snapshot(&mut snapshot, notice);
+        let regions = (notice.notice_type == "AvailableEgressRegions"
+            && !snapshot.available_regions.is_empty())
+        .then(|| snapshot.available_regions.clone());
+        (reportable, regions)
     };
+    // Kept so the next launch can offer them before Psiphon has run. Best
+    // effort: losing this file costs only the bundled list's answer instead.
+    if let (Some(list), Some(path)) = (regions, regions_path(app)) {
+        if let Ok(bytes) = serde_json::to_vec(&list) {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
     if let Some(message) = reportable {
         app.state::<CoreSupervisor>()
             .record("psiphon", "warn", message);
@@ -562,14 +609,9 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
         }
         "AvailableEgressRegions" => {
             if let Some(regions) = notice.data.get("regions").and_then(|v| v.as_array()) {
-                let mut list: Vec<String> = regions
-                    .iter()
-                    .filter_map(|value| value.as_str())
-                    .filter(|region| region.len() == 2)
-                    .map(str::to_string)
-                    .collect();
-                list.sort();
-                snapshot.available_regions = list;
+                snapshot.available_regions = clean_regions(
+                    regions.iter().filter_map(|value| value.as_str()).map(str::to_string),
+                );
             }
         }
         "ConnectedServerRegion" => {
@@ -722,6 +764,44 @@ fn locate_server_list(app: &AppHandle) -> Result<PathBuf, String> {
     )
 }
 
+/// Where the last country list Psiphon gave is kept between launches.
+fn regions_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("psiphon").join("regions.json"))
+}
+
+/// Two-letter codes only, sorted, each once: what [`PsiphonSettings::validate`] accepts.
+fn clean_regions(regions: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut list: Vec<String> = regions
+        .into_iter()
+        .filter(|region| region.len() == 2 && region.chars().all(|c| c.is_ascii_uppercase()))
+        .collect();
+    list.sort();
+    list.dedup();
+    list
+}
+
+/// The countries in a server list: one entry per line, each the hex of
+/// `ip port secret cert {json}`, with the country in the JSON's `region`.
+fn regions_in_server_list(text: &str) -> Vec<String> {
+    let decode = |line: &str| -> Option<String> {
+        let line = line.trim();
+        if !line.len().is_multiple_of(2) {
+            return None;
+        }
+        let bytes = (0..line.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(line.get(i..i + 2)?, 16).ok())
+            .collect::<Option<Vec<u8>>>()?;
+        let start = bytes.iter().position(|&b| b == b'{')?;
+        let entry: serde_json::Value = serde_json::from_slice(&bytes[start..]).ok()?;
+        entry.get("region")?.as_str().map(str::to_string)
+    };
+    clean_regions(text.lines().filter_map(decode))
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -796,6 +876,21 @@ mod tests {
             r#"{"noticeType":"AvailableEgressRegions","data":{"regions":["US","JP","FR","XYZ",""]}}"#,
         );
         assert_eq!(snapshot.available_regions, vec!["FR", "JP", "US"]);
+    }
+
+    #[test]
+    fn the_bundled_server_list_names_its_countries() {
+        let hex = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+        let list = [
+            hex(r#"0 0 0 0 {"region":"RS","ipAddress":"1.2.3.4"}"#),
+            hex(r#"0 0 0 0 {"region":"US"}"#),
+            hex(r#"0 0 0 0 {"region":"US"}"#),
+            hex(r#"0 0 0 0 {"ipAddress":"5.6.7.8"}"#),
+            "not hex at all".into(),
+            String::new(),
+        ]
+        .join("\n");
+        assert_eq!(regions_in_server_list(&list), vec!["RS", "US"]);
     }
 
     #[test]
