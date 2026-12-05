@@ -1,0 +1,130 @@
+--- a/aether/src/lib.rs
++++ b/aether/src/lib.rs
+@@ -4233,6 +4233,26 @@
+             }
+         };
+ 
++        let peer = if forced.is_none() && prefer_masque_post_quantum() {
++            std::env::set_var("AETHER_MASQUE_PQ_ONLY", "1");
++            let preferred = tokio::time::timeout(std::time::Duration::from_secs(4), async {
++                if quick_verify_masque_with_ech(&identity, peer, attempt_ech().await?).await {
++                    return Ok(peer);
++                }
++                hunt_masque_peer_excluding(
++                    &identity,
++                    &mode_str,
++                    ip,
++                    &strikes.left_out(Instant::now()),
++                )
++                .await
++            })
++            .await;
++            std::env::remove_var("AETHER_MASQUE_PQ_ONLY");
++            preferred.ok().and_then(Result::ok).unwrap_or(peer)
++        } else {
++            peer
++        };
+         log::info!("[+] using cloudflare edge {peer}");
+ 
+         last_good_peer = Some(peer);
+@@ -4326,6 +4346,7 @@
+ }
+ 
+ struct MasqueHop {
++    post_quantum: bool,
+     stack: netstack::StackHandle,
+     exit: TunnelExit,
+     _ctrl: tokio::sync::mpsc::Sender<quic::Control>,
+@@ -4422,8 +4443,8 @@
+     guard.push(tunnel_task.abort_handle());
+ 
+     let startup_timeout = startup;
+-    match tokio::time::timeout(startup_timeout, ready_rx).await {
+-        Ok(Ok(_)) => {}
++    let post_quantum = match tokio::time::timeout(startup_timeout, ready_rx).await {
++        Ok(Ok(post_quantum)) => post_quantum,
+         Ok(Err(_)) => {
+             let joined = tunnel_task.await;
+             let msg = match joined {
+@@ -4440,14 +4461,21 @@
+                 "[{label}] tunnel startup timed out after {startup_timeout:?}"
+             )));
+         }
+-    }
++    };
+ 
+     Ok(MasqueHop {
++        post_quantum,
+         stack,
+         exit: tunnel_task,
+         _ctrl: ctrl_tx,
+         _guard: guard,
+     })
++}
++
++fn prefer_masque_post_quantum() -> bool {
++    env_value("AETHER_TLS_GROUPS").is_none()
++        && env_value("AETHER_TLS_KEY_SHARES").is_none()
++        && env_value("AETHER_MASQUE_PQ_ONLY").is_none()
+ }
+ 
+ async fn run_masque_tunnel(
+@@ -4460,23 +4488,45 @@
+     let h2 = masque_h2::enabled();
+     let dial = if h2 { masque_h2::h2_peer(peer) } else { peer };
+ 
+-    let mut hop = establish_masque(
+-        identity,
+-        dial,
+-        ech,
+-        h2,
+-        masque_tunnel_mtu(),
+-        quic::MAX_DATAGRAM_SIZE,
+-        true,
+-        true,
+-        masque_startup_timeout(),
+-        "masque",
+-    )
+-    .await?;
++    let establish = || {
++        establish_masque(
++            identity,
++            dial,
++            ech.clone(),
++            h2,
++            masque_tunnel_mtu(),
++            quic::MAX_DATAGRAM_SIZE,
++            true,
++            true,
++            masque_startup_timeout(),
++            "masque",
++        )
++    };
++
++    // An explicit TLS fingerprint takes precedence over the hybrid preflight.
++    let mut hop = if prefer_masque_post_quantum() {
++        std::env::set_var("AETHER_MASQUE_PQ_ONLY", "1");
++        let hybrid = tokio::time::timeout(std::time::Duration::from_secs(4), establish()).await;
++        std::env::remove_var("AETHER_MASQUE_PQ_ONLY");
++        match hybrid {
++            Ok(Ok(hop)) => hop,
++            _ => establish().await?,
++        }
++    } else {
++        establish().await?
++    };
+ 
+     let socks_listener = socks::bind_listener("socks5", listen).await?;
+     let http_listener = bind_http_proxy().await?;
+ 
++    println!(
++        "whiteaesther-masque-pq: {}",
++        if hop.post_quantum {
++            "hybrid"
++        } else {
++            "classical"
++        }
++    );
+     // establish_masque has confirmed the data plane; both listeners bound.
+     if let Some((path, proof)) = memory {
+         lastconn::save(&path, &peer.to_string(), &proof);

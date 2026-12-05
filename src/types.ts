@@ -349,6 +349,7 @@ export interface CoreSnapshot {
   corePath: string | null;
   version: string | null;
   transport: "masque-h2" | "masque-h3" | "wireguard" | "warp-in-warp" | "masque-in-masque" | "wireguard-over-masque-h2" | "wireguard-over-masque-h3" | null;
+  postQuantum: boolean | null;
   endpoint: string | null;
   socksAddress: string;
   latencyMs: number | null;
@@ -461,6 +462,7 @@ export const IDLE_SNAPSHOT: CoreSnapshot = {
   corePath: null,
   version: null,
   transport: null,
+  postQuantum: null,
   endpoint: null,
   socksAddress: "127.0.0.1:1819",
   latencyMs: null,

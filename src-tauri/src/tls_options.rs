@@ -300,6 +300,7 @@ pub(crate) fn clear_inherited(command: &mut Command) {
         "AETHER_SOCKS",
         "AETHER_HTTP_PROXY",
         "AETHER_MASQUE_HTTP2",
+        "AETHER_MASQUE_PQ_ONLY",
         "AETHER_PEER",
         "AETHER_WG_PEER",
         "AETHER_MASQUE_H2_PEER",

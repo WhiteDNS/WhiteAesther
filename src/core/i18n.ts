@@ -112,6 +112,8 @@ const FA: Record<string, string> = {
   "You're through": "راه باز شد",
   "Testing paths out": "در حال آزمودن راه‌های خروج",
   "Nothing got out": "هیچ راهی باز نشد",
+  "Protected by post-quantum encryption": "محافظت‌شده با رمزنگاری پساکوانتومی",
+  "Standard TLS · Post-quantum inactive": "‏TLS معمولی · حفاظت پساکوانتومی غیرفعال",
   "Ready when you are": "هر وقت آماده بودید",
   "Testing paths out of this network.": "راه‌های خروج از این شبکه آزموده می‌شوند.",
   "Every path was refused.": "همهٔ راه‌ها بسته بودند.",
