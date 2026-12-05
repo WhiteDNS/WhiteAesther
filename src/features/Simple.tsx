@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { Check, ChevronRight, FileText, Gauge, Globe, Lock, Plug, Power, Radar, Search, ShieldAlert, X, Zap, type LucideIcon } from "lucide-react";
+import { Check, ChevronRight, FileText, Gauge, Globe, Lock, Plug, Power, Radar, Search, ShieldAlert, ShieldCheck, X, Zap, type LucideIcon } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -166,6 +166,13 @@ export function Simple(props: SimpleProps) {
             onClick={props.onToggle}
           />
           <Headline {...props} carryAddress={carryAddress} />
+          {live && snapshot.postQuantum !== null && snapshot.postQuantum !== undefined &&
+            (snapshot.transport === "masque-h2" || snapshot.transport === "masque-h3") && (
+            <div className={`mx-3 mt-2 flex items-center gap-2 rounded-full border px-3 py-1.5 text-center text-xs font-medium ${snapshot.postQuantum ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200" : "text-muted-foreground"}`}>
+              <ShieldCheck aria-hidden="true" size={15} className="shrink-0" />
+              {snapshot.postQuantum ? t("Protected by post-quantum encryption") : t("Standard TLS · Post-quantum inactive")}
+            </div>
+          )}
           <Actions {...props} />
         </aside>
       </div>

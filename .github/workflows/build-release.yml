@@ -25,7 +25,7 @@ concurrency:
 env:
   # The fork adds the reporting modes the endpoint scanner needs. Pinned to a
   # commit rather than a branch so a release is reproducible.
-  AETHER_REVISION: 69137b169e0988aacb2e466092da67a62ebd255b
+  AETHER_REVISION: a605c02cde5715d775748f8c0c2de3b716efe064
   # BoringSSL's C++ runtime must not depend on a developer's installed VC DLLs.
   # Target-specific: ignored by the macOS/Linux jobs; also applies to Tauri.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static

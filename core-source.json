@@ -1,7 +1,7 @@
 {
   "repository": "WhiteDNS/WhiteAestherMobile",
   "version": "2.4.0",
-  "revision": "69137b169e0988aacb2e466092da67a62ebd255b",
+  "revision": "a605c02cde5715d775748f8c0c2de3b716efe064",
   "sourceDirectory": "native/aether",
   "overlays": [
     {
@@ -14,6 +14,10 @@
     {
       "path": "patches/aether/desktop-adapters.patch",
       "sha256": "b9042d310326d326f10cb61d7143577ddfb37b8c89aaa990e2ccf9f94dd634c8"
+    },
+    {
+      "path": "patches/aether/desktop-post-quantum.patch",
+      "sha256": "d0813aac41ca13b99f437a1cebca988d847838d3da7fd724e367f13112309895"
     }
   ],
   "upstream": {

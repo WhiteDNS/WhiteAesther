@@ -1,9 +1,9 @@
 {
   "name": "whiteaesther",
   "private": true,
-  "version": "1.14.2",
+  "version": "1.15.0",
   "prerelease": false,
-  "draft": true,
+  "draft": false,
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "scripts": {

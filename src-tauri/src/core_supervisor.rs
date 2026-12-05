@@ -522,6 +522,7 @@ pub struct CoreSnapshot {
     pub core_path: Option<String>,
     pub version: Option<String>,
     pub transport: Option<String>,
+    pub post_quantum: Option<bool>,
     pub endpoint: Option<String>,
     pub socks_address: String,
     pub latency_ms: Option<f64>,
@@ -546,6 +547,7 @@ impl Default for CoreSnapshot {
             core_path: None,
             version: None,
             transport: None,
+            post_quantum: None,
             endpoint: None,
             socks_address: "127.0.0.1:1819".into(),
             latency_ms: None,
@@ -1404,6 +1406,7 @@ fn launch(
             core_path: Some(core_path.to_string_lossy().into_owned()),
             version: Some(version),
             transport: Some(transport_label(profile).into()),
+            post_quantum: None,
             endpoint: None,
             socks_address: profile.socks_address.clone(),
             latency_ms: None,
@@ -1424,10 +1427,10 @@ fn launch(
     supervisor_log(inner, "info", session_summary(profile, attempt));
 
     if let Some(stdout) = stdout {
-        spawn_log_reader(app.clone(), inner.clone(), stdout, "stdout");
+        spawn_log_reader(app.clone(), inner.clone(), stdout, "stdout", pid);
     }
     if let Some(stderr) = stderr {
-        spawn_log_reader(app.clone(), inner.clone(), stderr, "stderr");
+        spawn_log_reader(app.clone(), inner.clone(), stderr, "stderr", pid);
     }
     if supervised {
         spawn_exit_monitor(app.clone(), inner.clone(), generation);
@@ -2152,11 +2155,12 @@ fn spawn_log_reader<R: Read + Send + 'static>(
     inner: Arc<SupervisorInner>,
     reader: R,
     stream: &'static str,
+    pid: u32,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
-                Ok(line) => record_log(&app, &inner, stream, line),
+                Ok(line) => record_log(&app, &inner, stream, line, pid),
                 // Skip an undecodable line, do not end the stream. map_while(Result::ok) stopped
                 // the whole reader on the first non-UTF-8 byte, which silently froze every piece
                 // of state this stream feeds — including the only path out of "connected".
@@ -2763,7 +2767,7 @@ fn supervisor_log(inner: &SupervisorInner, level: &str, message: String) {
     push_log(inner, "supervisor", level, message);
 }
 
-fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: String) {
+fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: String, pid: u32) {
     let message = message.trim().to_string();
     push_log(inner, stream, log_level(&message), message.clone());
 
@@ -2786,10 +2790,13 @@ fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: S
         // stop_inner and the exit monitor clear it -- so one guard covers the stop
         // path and the crash path together. Lines still reach the Diagnostics
         // stream above; they just stop driving security state.
-        if snapshot.pid.is_none() {
-            false
+        if snapshot.pid != Some(pid) {
+            return;
         } else {
             let before = snapshot.clone();
+            if stream == "stdout" && engine_owns_route {
+                apply_masque_key_status(&message, &mut snapshot);
+            }
             apply_log_to_snapshot(&message, &mut snapshot, engine_owns_route);
             let connected = snapshot.state == "connected";
             if connected {
@@ -3888,6 +3895,14 @@ fn end_fruitless_sweep(inner: &SupervisorInner) {
 /// measured `connection reset` makes a routine event rather than a rare one.
 /// The state still follows the line: a hop that came back is a chain that is
 /// carrying again.
+fn apply_masque_key_status(message: &str, snapshot: &mut CoreSnapshot) {
+    match message {
+        "whiteaesther-masque-pq: hybrid" => snapshot.post_quantum = Some(true),
+        "whiteaesther-masque-pq: classical" => snapshot.post_quantum = Some(false),
+        _ => {}
+    }
+}
+
 fn apply_log_to_snapshot(message: &str, snapshot: &mut CoreSnapshot, engine_owns_route: bool) {
     if message.contains("hunting for a working") || message.contains("verifying cached") {
         snapshot.state = "scanning".into();
@@ -3939,6 +3954,9 @@ fn apply_log_to_snapshot(message: &str, snapshot: &mut CoreSnapshot, engine_owns
     }
     if message.contains("reconnecting") {
         snapshot.state = "reconnecting".into();
+    }
+    if matches!(snapshot.state.as_str(), "scanning" | "reconnecting") {
+        snapshot.post_quantum = None;
     }
     // An error and a reconnect are orthogonal: excluding "reconnecting" here hid the most
     // common phrasing for a failed retry ("... FAILED, reconnecting") from every UI surface.
@@ -4406,6 +4424,19 @@ pub(crate) fn hide_console_window(_command: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn masque_key_status_ignores_handshake_logs_and_resets_for_reconnect() {
+        let mut snapshot = super::CoreSnapshot::default();
+        super::apply_masque_key_status("handshake established; key group=X25519MLKEM768", &mut snapshot);
+        assert_eq!(snapshot.post_quantum, None);
+        super::apply_masque_key_status("whiteaesther-masque-pq: hybrid", &mut snapshot);
+        assert_eq!(snapshot.post_quantum, Some(true));
+        super::apply_log_to_snapshot("MASQUE tunnel ended; reconnecting", &mut snapshot, true);
+        assert_eq!(snapshot.post_quantum, None);
+        super::apply_masque_key_status("whiteaesther-masque-pq: classical", &mut snapshot);
+        assert_eq!(snapshot.post_quantum, Some(false));
+    }
+
     use super::*;
 
     #[test]
