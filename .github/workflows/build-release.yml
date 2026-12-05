@@ -148,6 +148,7 @@ jobs:
             packages: |
               src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/bundle/msi/*.msi
+              src-tauri/target/release/bundle/portable/*_portable.zip
           - os: macos-latest
             name: macOS arm64
             artifact: macos-arm64
@@ -356,6 +357,30 @@ jobs:
         # deployment chatter, and it named the missing library exactly.
         run: pnpm tauri build --verbose --bundles "${{ matrix.bundles }}"
 
+      - name: Package Windows portable ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json -AsHashtable
+          $release = (Resolve-Path src-tauri/target/release).Path
+          $name = "WhiteAesther_$($config.version)_windows_x86_64_portable"
+          $staging = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item -LiteralPath (Join-Path $release 'whiteaesther.exe') -Destination (Join-Path $staging 'WhiteAesther.exe')
+          foreach ($sidecar in $config.bundle.externalBin) {
+            $file = (Split-Path $sidecar -Leaf) + '.exe'
+            Copy-Item -LiteralPath (Join-Path $release $file) -Destination $staging
+          }
+          foreach ($resource in $config.bundle.resources.Values) {
+            $relativePath = $resource.TrimEnd('/')
+            $destination = Join-Path $staging $relativePath
+            New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $release $relativePath) -Destination $destination -Recurse
+          }
+          $output = Join-Path $release 'bundle/portable'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          [IO.Compression.ZipFile]::CreateFromDirectory($staging, (Join-Path $output "$name.zip"), [IO.Compression.CompressionLevel]::Optimal, $true)
+
       - name: Execute the core extracted from every package
         run: node scripts/verify-packaged-core.mjs --packages "src-tauri/target/release/bundle" --report "package-verification-${{ matrix.artifact }}.json"
 
@@ -457,8 +482,8 @@ jobs:
 
           # Each bundler names the same machine differently: x64, amd64 and
           # x86_64 are one architecture, aarch64 and arm64 are another. Someone
-          # choosing a download should not have to know that, so everything is
-          # rewritten to WhiteAesther_<version>_<os>_<arch>.<ext>.
+          # choosing a download should not have to know that, so installers use
+          # WhiteAesther_<version>_<os>_<arch>.<ext> after this step.
           # Matched on how each file ends rather than on an exact name, so a
           # bundler spelling an architecture differently renames correctly
           # instead of failing a release over a filename. Anything unrecognised
@@ -478,6 +503,7 @@ jobs:
               *.rpm)                                 named="linux_x86_64.rpm" ;;
               *aarch64.AppImage|*arm64.AppImage)     named="linux_arm64.AppImage" ;;
               *.AppImage)                            named="linux_x86_64.AppImage" ;;
+              "WhiteAesther_${version}_windows_x86_64_portable.zip") continue ;;
               *) echo "unrecognised package, refusing to publish it: $asset" >&2; exit 1 ;;
             esac
             mv -- "$asset" "WhiteAesther_${version}_${named}"
@@ -491,6 +517,7 @@ jobs:
             echo "renaming turned ${expected} packages into ${renamed}" >&2
             exit 1
           fi
+          test -s "WhiteAesther_${version}_windows_x86_64_portable.zip" || { echo "Windows portable ZIP is missing or empty" >&2; exit 1; }
           echo "Published assets:"
           ls -1
 
