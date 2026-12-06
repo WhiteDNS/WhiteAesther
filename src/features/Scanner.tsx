@@ -106,7 +106,7 @@ export function Scanner({ profile, snapshot, onPick, onToast }: ScannerProps) {
 
   return (
     <Card>
-      <CardHeader className="flex-row items-start justify-between gap-4 space-y-0 pb-3">
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-4 space-y-0 pb-3">
         <div className="flex flex-col gap-1.5">
           <CardTitle className="text-[15px]">{t("Find a gateway")}</CardTitle>
           <CardDescription>

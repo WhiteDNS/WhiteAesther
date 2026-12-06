@@ -141,11 +141,11 @@ export function Advanced(props: AdvancedProps) {
   const heading = SECTIONS.flatMap((group) => group.items).find((item) => item.id === section);
 
   return (
-    <div className="grid h-full grid-cols-[196px_minmax(0,1fr)] overflow-hidden">
-      <nav className="flex flex-col gap-0.5 overflow-y-auto border-r bg-card p-2" aria-label={t("Settings sections")}>
+    <div className="grid h-full grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden md:grid-cols-[196px_minmax(0,1fr)] md:grid-rows-1">
+      <nav className="flex flex-row gap-1 overflow-x-auto border-b bg-card p-2 md:flex-col md:gap-0.5 md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-e" aria-label={t("Settings sections")}>
         {SECTIONS.map((group) => (
-          <div key={group.group} className="flex flex-col gap-0.5">
-            <span className="px-2.5 pb-1 pt-3.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div key={group.group} className="contents md:flex md:flex-col md:gap-0.5">
+            <span className="hidden px-2.5 pb-1 pt-3.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground md:block">
               {t(group.group)}
             </span>
             {group.items
@@ -157,14 +157,14 @@ export function Advanced(props: AdvancedProps) {
                 aria-current={section === id}
                 onClick={() => setSection(id)}
                 className={[
-                  "flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-start text-[13.5px] transition-colors",
+                  "flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-start text-[13.5px] transition-colors",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   section === id
                     ? "bg-primary/10 font-semibold text-primary"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 ].join(" ")}
               >
-                <Icon className="size-[15px]" />
+                <Icon className="size-[15px] shrink-0" />
                 {t(label)}
               </button>
             ))}
@@ -172,8 +172,11 @@ export function Advanced(props: AdvancedProps) {
         ))}
       </nav>
 
-      <div className="flex flex-col gap-4 overflow-y-auto p-6">
-        <div className="flex items-start justify-between gap-4">
+      <div className="relative flex min-w-0 flex-col gap-4 overflow-y-auto scroll-pt-24 px-4 pb-6 pt-0 md:px-6 md:pb-7 lg:px-7">
+        <div className="scroll-header sticky top-0 z-10 -mx-4 flex flex-wrap items-start justify-between gap-3 border-b border-transparent px-4 py-4 md:-mx-6 md:gap-4 md:px-6 md:py-5 lg:-mx-7 lg:px-7">
+          <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden">
+            <div className="scroll-progress-bar h-[2px] w-full origin-left bg-gradient-to-r from-primary/40 via-primary to-primary/70 rtl:origin-right" />
+          </div>
           <div className="flex flex-col gap-1">
             <h2 className="text-[19px] font-semibold tracking-tight">{heading ? t(heading.label) : null}</h2>
             <p className="text-sm text-muted-foreground">{t(BLURB[section])}</p>
@@ -185,22 +188,24 @@ export function Advanced(props: AdvancedProps) {
           </div>
         </div>
 
-        {section === "status" && <Status {...props} />}
-        {section === "routes" && <Routes {...props} />}
-        {section === "endpoint" && <Endpoint {...props} />}
-        {section === "chain" && (
-          <Chain
-            profile={props.profile}
-            onChange={props.onChange}
-            connected={props.snapshot.state === "connected"}
-            onToast={props.onToast}
-          />
-        )}
-        {section === "worker" && <WorkerPage {...props} />}
-        {section === "traffic" && <Traffic {...props} />}
-        {section === "identity" && <Identity {...props} />}
-        {section === "diagnostics" && <Diagnostics {...props} />}
-        {section === "licences" && <Licences />}
+        <div className="scroll-reveal-children flex flex-col gap-5">
+          {section === "status" && <Status {...props} />}
+          {section === "routes" && <Routes {...props} />}
+          {section === "endpoint" && <Endpoint {...props} />}
+          {section === "chain" && (
+            <Chain
+              profile={props.profile}
+              onChange={props.onChange}
+              connected={props.snapshot.state === "connected"}
+              onToast={props.onToast}
+            />
+          )}
+          {section === "worker" && <WorkerPage {...props} />}
+          {section === "traffic" && <Traffic {...props} />}
+          {section === "identity" && <Identity {...props} />}
+          {section === "diagnostics" && <Diagnostics {...props} />}
+          {section === "licences" && <Licences />}
+        </div>
       </div>
     </div>
   );
@@ -212,7 +217,7 @@ function Status({ snapshot, probe, logs, profile }: AdvancedProps) {
   const t = useT();
   return (
     <>
-      <div className="grid grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Metric label="Core" value={probe.available ? "Ready" : t("Missing")} />
         <Metric label="Transport" value={snapshot.transport ? transportName(snapshot.transport) : "—"} />
         <Metric label="Edge" value={snapshot.endpoint ?? "—"} mono />
@@ -447,9 +452,11 @@ function CarrierButton({
       type="button"
       aria-pressed={on}
       onClick={onClick}
-      className={`rounded-lg border p-3 text-left transition ${
-        on ? "border-primary bg-primary/5" : "border-border hover:border-primary/40"
-      }`}
+      className={[
+        "rounded-lg border p-3 text-start transition-colors",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        on ? "border-primary/55 bg-primary/[0.09] ring-1 ring-primary/30" : "border-border hover:bg-accent",
+      ].join(" ")}
     >
       <div className="text-[13.5px] font-medium">{t(label)}</div>
       <div className="mt-1 text-[12.5px] leading-snug text-muted-foreground">{t(detail)}</div>
@@ -1061,7 +1068,7 @@ function CarrierPanel({
         <p className="pb-2 text-[12.5px] font-medium">
           {profile.autoRoute ? t("Used when the search finds nothing") : t("Leaves this network through")}
         </p>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           {offered.map((option) => (
             <CarrierButton
               key={option.id}
@@ -1084,7 +1091,7 @@ function CarrierPanel({
         </div>
 
         <p className="pb-2 pt-4 text-[12.5px] font-medium">{t("Then out through")}</p>
-        <div className="grid grid-cols-2 gap-2.5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <CarrierButton
             label="Nothing further"
             detail="One hop. Traffic comes out wherever the carrier above puts it."
@@ -1258,7 +1265,7 @@ function Routes({ profile, onChange }: AdvancedProps) {
           <CardTitle className="text-[15px]">{t("Protocol")}</CardTitle>
           <CardDescription>{t("Retries alternate the two MASQUE transports automatically.")}</CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-2.5 pt-0">
+        <CardContent className="grid grid-cols-1 gap-2.5 pt-0 sm:grid-cols-2">
           {PROTOCOLS.map((option) => {
             const on = active === option.id;
             return (
@@ -1272,7 +1279,7 @@ function Routes({ profile, onChange }: AdvancedProps) {
                 className={[
                   "flex flex-col gap-1 rounded-lg border p-3 text-start transition-colors",
                   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  on ? "border-primary bg-primary/10 ring-1 ring-primary" : "border-border hover:bg-accent",
+                  on ? "border-primary/55 bg-primary/[0.09] ring-1 ring-primary/30" : "border-border hover:bg-accent",
                 ].join(" ")}
               >
                 {/* The label is a protocol name and stays as it is; only the
@@ -1321,7 +1328,7 @@ function Routes({ profile, onChange }: AdvancedProps) {
             />
           </Row>
           <Separator />
-          <div className="grid grid-cols-3 gap-4 pt-4">
+          <div className="grid grid-cols-1 gap-4 pt-4 sm:grid-cols-3">
             <NumberField
               label="Validation deadline" unit="sec" min={1} max={120}
               value={profile.validateSecs} onChange={(validateSecs) => set({ validateSecs })}
@@ -1369,7 +1376,7 @@ function Routes({ profile, onChange }: AdvancedProps) {
                 <Switch checked={profile.fragmentSni} onCheckedChange={(fragmentSni) => set({ fragmentSni })} />
               </Row>
               <Separator />
-              <div className="grid grid-cols-2 gap-4 py-4">
+              <div className="grid grid-cols-1 gap-4 py-4 sm:grid-cols-2">
                 <TextField
                   label="Fragment size" mono value={profile.fragmentSize}
                   onChange={(fragmentSize) => set({ fragmentSize })}
@@ -1432,7 +1439,7 @@ function AetherTlsSettings({ profile, onChange }: Pick<AdvancedProps, "profile" 
   const t = useT();
   const set = (patch: Partial<ConnectionProfile>) => onChange({ ...profile, ...patch });
   return <Card><CardHeader className="pb-1"><CardTitle className="text-[15px]">{t("TLS and ECH")}</CardTitle><CardDescription>{t("Applies to Aether handshakes and registration, including Aether hops in a carrier chain.")}</CardDescription></CardHeader><CardContent>
-          <div className="grid grid-cols-2 gap-4 pt-4">
+          <div className="grid grid-cols-1 gap-4 pt-4 sm:grid-cols-2">
             <TextField
               label="Encrypted Client Hello" mono value={profile.ech ?? ""}
               placeholder="off, auto, or base64"
@@ -1552,7 +1559,7 @@ function Endpoint({ profile, onChange, snapshot, onToast }: AdvancedProps) {
           <CardTitle className="text-[15px]">{t("Per-protocol overrides")}</CardTitle>
           <CardDescription>{t("Left empty, each protocol uses the pinned endpoint above or its own search.")}</CardDescription>
         </CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 pt-2">
+        <CardContent className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2">
           <TextField
             label="HTTP/2 gateway" mono value={profile.h2Peer ?? ""}
             placeholder="Automatic · IP:port"
@@ -1626,7 +1633,7 @@ function Traffic({ profile, onChange, runtime, snapshot, onToast, onRuleListsCha
 
       <Card>
         <CardHeader className="pb-1"><CardTitle className="text-[15px]">{t("Local proxy and DNS")}</CardTitle></CardHeader>
-        <CardContent className="grid grid-cols-2 gap-4 pt-2">
+        <CardContent className="grid grid-cols-1 gap-4 pt-2 sm:grid-cols-2">
           <TextField
             label="Proxy address" mono value={profile.socksAddress}
             onChange={(socksAddress) => set({ socksAddress })}
@@ -1669,7 +1676,7 @@ function Traffic({ profile, onChange, runtime, snapshot, onToast, onRuleListsCha
               onCheckedChange={(bypassIranSites) => set({ bypassIranSites })}
             />
           </Row>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <RulesField
               label="Never send" value={profile.routeBlock} invalid={invalidBlock}
               placeholder={"keyword:doubleclick\nport:25"}
@@ -1779,7 +1786,7 @@ function LanSharing({
 
         {share.enabled ? (
           <>
-            <div className="grid grid-cols-3 gap-4 py-3">
+            <div className="grid grid-cols-1 gap-4 py-3 sm:grid-cols-3">
               <TextField
                 label="Port"
                 mono
@@ -1955,7 +1962,7 @@ function ZeroTrust({ profile, onChange }: AdvancedProps) {
         <CardDescription>{t("Leave empty to stay on a personal WARP identity.")}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 pt-2">
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <TextField label="Team" value={profile.team ?? ""} placeholder="team name"
             onChange={(value) => set({ team: value || null })} />
           <TextField label="Email" value={profile.accessEmail ?? ""} placeholder="you@example.com"
@@ -2012,7 +2019,7 @@ function Diagnostics({ snapshot, profile, onChange, probe, logs, runtime, appVer
       <Card>
         <CardHeader className="pb-1"><CardTitle className="text-[15px]">{t("Core and profile")}</CardTitle></CardHeader>
         <CardContent className="flex flex-col gap-4 pt-2">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <TextField
               label="Profile name" value={profile.name}
               onChange={(name) => set({ name })}

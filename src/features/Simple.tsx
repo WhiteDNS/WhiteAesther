@@ -113,37 +113,53 @@ export function Simple(props: SimpleProps) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+      <div aria-hidden className="pointer-events-none sticky top-0 z-20 h-0 shrink-0 overflow-visible">
+        <div className="scroll-progress-bar h-[2px] w-full origin-left bg-gradient-to-r from-primary/40 via-primary to-primary/70 rtl:origin-right" />
+      </div>
       {/* Keep the panels at their content height on short windows so the carry
           picker follows them in the scroll area instead of covering settings. */}
-      <div className="flex min-h-fit flex-1 shrink-0 gap-3 px-5 pt-5">
+      <div className="flex min-h-fit flex-1 shrink-0 flex-col gap-3.5 px-4 pt-4 lg:flex-row lg:gap-4 lg:px-6 lg:pt-5">
         <button
           type="button"
           aria-expanded={props.advancedOpen}
           onClick={() => props.onAdvanced(!props.advancedOpen)}
           className={[
-            "surface flex w-10 shrink-0 flex-col items-center justify-center gap-3 rounded-xl border transition-colors",
+            "surface order-1 flex h-10 w-full shrink-0 flex-row items-center justify-center gap-2 rounded-xl border px-3 transition-colors lg:h-auto lg:w-10 lg:flex-col lg:gap-3 lg:px-0",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             props.advancedOpen ? "border-primary/55 bg-primary/[0.09] text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground",
           ].join(" ")}
         >
           <ChevronRight
-            className={["size-4 transition-transform", props.advancedOpen ? "rotate-180 rtl:rotate-0" : "rtl:rotate-180"].join(" ")}
+            className={[
+              "size-4 transition-transform",
+              props.advancedOpen ? "-rotate-90 lg:rotate-180 lg:rtl:rotate-0" : "rotate-90 lg:rotate-0 lg:rtl:rotate-180",
+            ].join(" ")}
           />
-          <span className="rotate-180 text-[13px] font-semibold [writing-mode:vertical-rl]">{t("Advanced settings")}</span>
+          <span className="text-[13px] font-semibold lg:rotate-180 lg:[writing-mode:vertical-rl]">{t("Advanced settings")}</span>
         </button>
 
         {/* The curtain slides in from the tab's side and covers only this panel,
             so the connect box stays in reach while settings are open. */}
-        <div className="relative flex min-w-0 flex-1 flex-col gap-3.5 overflow-hidden">
-          {live ? <Connected {...props} carryAddress={carryAddress} carrying={carrying} /> : null}
-          {busy ? <Searching {...props} /> : null}
-          {failed ? <Failed {...props} /> : null}
-          {!live && !busy && !failed ? <Idle {...props} /> : null}
+        <div
+          className={[
+            "relative flex min-w-0 flex-1 flex-col gap-3.5 overflow-hidden",
+            props.advancedOpen ? "order-2" : "order-3 lg:order-2",
+          ].join(" ")}
+        >
+          <div className={props.advancedOpen ? "hidden min-w-0 flex-1 flex-col gap-3.5 lg:flex" : "flex min-w-0 flex-1 flex-col gap-3.5"}>
+            {live ? <Connected {...props} carryAddress={carryAddress} carrying={carrying} /> : null}
+            {busy ? <Searching {...props} /> : null}
+            {failed ? <Failed {...props} /> : null}
+            {!live && !busy && !failed ? <Idle {...props} /> : null}
+          </div>
           <div
             inert={!props.advancedOpen}
             className={[
-              "absolute inset-0 overflow-hidden rounded-xl border bg-background transition-transform duration-300 ease-out",
-              props.advancedOpen ? "translate-x-0" : "-translate-x-[105%] rtl:translate-x-[105%]",
+              "overflow-hidden rounded-xl border bg-background transition-transform duration-300 ease-out",
+              "lg:absolute lg:inset-0 lg:block lg:h-auto lg:min-h-0",
+              props.advancedOpen
+                ? "block h-[min(70vh,640px)] min-h-[420px] lg:translate-x-0"
+                : "hidden lg:-translate-x-[105%] lg:rtl:translate-x-[105%]",
             ].join(" ")}
           >
             {props.advanced}
@@ -152,9 +168,8 @@ export function Simple(props: SimpleProps) {
 
         <aside
           className={[
-            "flex shrink-0 flex-col items-center justify-center rounded-xl border transition-[width] duration-300 ease-out",
-            // Narrower while settings are open, so they are not squeezed on small windows.
-            props.advancedOpen ? "w-[300px]" : "w-[386px]",
+            "flex w-full shrink-0 flex-col items-center justify-center rounded-xl border px-5 py-6 transition-[width] duration-300 ease-out lg:px-0 lg:py-0",
+            props.advancedOpen ? "order-3 lg:w-[300px]" : "order-2 lg:order-3 lg:w-[340px] xl:w-[386px]",
             live ? "bg-[radial-gradient(120%_80%_at_50%_30%,hsl(var(--primary)/0.055),transparent_70%)]" : "",
             busy ? "bg-[radial-gradient(120%_80%_at_50%_30%,hsl(var(--warning)/0.05),transparent_70%)]" : "",
           ].join(" ")}
@@ -177,7 +192,7 @@ export function Simple(props: SimpleProps) {
         </aside>
       </div>
 
-      <div className="shrink-0 px-5 pb-4 pt-3.5">
+      <div className="shrink-0 px-4 pb-4 pt-4 lg:px-6 lg:pb-5">
         <CarryPicker carry={props.carry} onCarry={props.onCarry} carryAddress={carryAddress} />
       </div>
     </div>
@@ -210,7 +225,7 @@ function Headline({ snapshot, carry, probe, carryAddress }: SimpleProps & { carr
           : probe.message;
 
   return (
-    <div className="mt-4 max-w-[320px] text-center">
+    <div className="mt-4 max-w-[320px] px-4 text-center">
       <div className="text-[23px] font-bold leading-tight tracking-tight">{title}</div>
       {/* Engine messages and errors arrive in English whatever the reader
           chose, and English punctuation in a right-to-left paragraph lands at
@@ -272,7 +287,7 @@ function Actions({ snapshot, probe, onToggle, onRetryStealth, onToast }: SimpleP
     );
   if (live)
     return (
-      <div className="mt-5 flex gap-2.5">
+      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
         <Button variant="outline" className="h-9 px-5" onClick={onToggle}>
           <Power />
           {t("Disconnect")}
@@ -325,16 +340,16 @@ function Connected({
 
   return (
     <>
-      <div className="grid grid-cols-4 gap-2.5">
+      <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         <Tile label={t("Edge")} value={snapshot.endpoint ?? "—"} />
         <Tile label={t("Transport")} value={transportName(snapshot.transport)} plain />
         <Tile label={t("Latency")} value={shown == null ? "—" : `${Math.round(shown)} ms`} good />
         <Uptime startedAt={snapshot.startedAt} />
       </div>
 
-      <Card className="surface flex flex-1 flex-col p-4">
-        <div className="flex items-start justify-between gap-4">
-          <div>
+      <Card className="flex flex-1 flex-col p-4 sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="min-w-0">
             <h3 className="text-[13px] font-semibold">{t("Round-trip through the tunnel")}</h3>
             <p className="mt-0.5 text-[11.5px] text-muted-foreground">
               {t("Measured every 5 s through the tunnel. Last 80 seconds.")}
@@ -382,7 +397,7 @@ function Connected({
 
       <ExitCard carryAddress={carryAddress} />
 
-      <Card className="surface flex items-center gap-3.5 p-3">
+      <Card className="flex flex-col gap-3 p-3.5 md:flex-row md:items-center md:gap-3.5">
         <Toggle
           icon={Plug}
           label={t("Keep me connected")}
@@ -390,7 +405,7 @@ function Connected({
           checked={profile.autoReconnect}
           onChange={(autoReconnect) => onProfile({ autoReconnect })}
         />
-        <div className="h-8 w-px shrink-0 bg-border" />
+        <div className="h-px w-full shrink-0 bg-border md:h-8 md:w-px" />
         <Toggle
           icon={Lock}
           label={t("Block traffic if the tunnel drops")}
@@ -460,7 +475,7 @@ function ExitCard({ carryAddress }: { carryAddress: string }) {
   const good = info ? (info.chained || info.warp) : false;
 
   return (
-    <Card className="surface flex items-center gap-3.5 p-3.5">
+    <Card className="flex items-center gap-3.5 p-3.5">
       {info && hasFlag(info.country) ? (
         <ExitFlag country={info.country} />
       ) : (
@@ -544,7 +559,7 @@ function Searching({ snapshot }: SimpleProps) {
   const t = useT();
   const attempt = snapshot.attempt;
   return (
-    <Card className="surface flex flex-1 flex-col p-4">
+    <Card className="flex flex-1 flex-col p-4 sm:p-5">
       <h3 className="text-[13px] font-semibold">{t("What it is trying")}</h3>
       <Progress className="mt-3" value={attempt > 0 ? Math.min(90, attempt * 12) : 25} />
       <div className="mt-4 flex flex-col">
@@ -563,9 +578,9 @@ function Searching({ snapshot }: SimpleProps) {
       </div>
       {/* Only the Aether engine alternates MASQUE transports; other carriers report their own name. */}
       {!["psiphon", "tor", "worker"].includes(snapshot.transport ?? "") ? (
-        <div className="mt-4 flex items-center gap-2.5 rounded-lg border border-primary/25 bg-primary/[0.06] p-2.5">
-          <Search className="size-3.5 shrink-0 text-primary" />
-          <span className="text-[12px] text-muted-foreground">
+        <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-primary/25 bg-primary/[0.06] p-2.5">
+          <Search className="mt-0.5 size-3.5 shrink-0 text-primary" />
+          <span className="min-w-0 flex-1 break-words text-[12px] leading-relaxed text-muted-foreground">
             {t("Retries alternate the two MASQUE transports on their own. Nothing to do.")}
           </span>
         </div>
@@ -600,7 +615,7 @@ function Step({
       >
         {icon}
       </span>
-      <span className={`text-[13px] ${done || active ? "" : "text-muted-foreground"}`}>{label}</span>
+      <span className={`min-w-0 flex-1 break-words text-[13px] ${done || active ? "" : "text-muted-foreground"}`}>{label}</span>
     </div>
   );
 }
@@ -636,7 +651,7 @@ function ExitNode({ profile, carrying, onOpen }: { profile: ConnectionProfile; c
 function Idle({ snapshot, profile, onOpenChain }: SimpleProps) {
   const t = useT();
   return (
-    <Card className="surface flex flex-1 flex-col p-4">
+    <Card className="flex flex-1 flex-col p-4 sm:p-5">
       <h3 className="text-[13px] font-semibold">{t("What will happen")}</h3>
       <p className="mt-0.5 text-[11.5px] text-muted-foreground">
         {t("The route is found for you. These are the settings it will start from.")}
@@ -668,7 +683,7 @@ function Idle({ snapshot, profile, onOpenChain }: SimpleProps) {
 function Fact({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-center justify-between gap-4 border-b py-2 last:border-b-0">
-      <span className="text-[12.5px] text-muted-foreground">{label}</span>
+      <span className="shrink-0 text-[12.5px] text-muted-foreground">{label}</span>
       <span className="tabular truncate font-mono text-[12.5px]">{value}</span>
     </div>
   );
@@ -677,7 +692,7 @@ function Fact({ label, value }: { label: string; value: string }) {
 function Failed({ onReport, onAdvanced }: SimpleProps) {
   const t = useT();
   return (
-    <Card className="surface flex flex-1 flex-col p-4">
+    <Card className="flex flex-1 flex-col p-4 sm:p-5">
       <Alert variant="warning">
         <ShieldAlert />
         <AlertTitle>{t("Three things to try, in order")}</AlertTitle>
@@ -698,7 +713,7 @@ function Failed({ onReport, onAdvanced }: SimpleProps) {
           </div>
         </AlertDescription>
       </Alert>
-      <div className="mt-auto flex gap-2 pt-4">
+      <div className="mt-auto flex flex-wrap gap-2 pt-4">
         <Button variant="outline" className="flex-1" onClick={onReport}>
           <FileText />
           {t("Build a report")}
@@ -715,7 +730,7 @@ function Failed({ onReport, onAdvanced }: SimpleProps) {
 
 function Tile({ label, value, plain, good }: { label: string; value: string; plain?: boolean; good?: boolean }) {
   return (
-    <Card className="surface p-3">
+    <Card className="surface min-w-0 p-3">
       <div className="text-[10px] font-bold uppercase tracking-[0.09em] text-muted-foreground">{label}</div>
       <div
         className={[
@@ -764,7 +779,7 @@ function CarryPicker({
 }: Pick<SimpleProps, "carry" | "onCarry"> & { carryAddress: string }) {
   const t = useT();
   return (
-    <div className="grid grid-cols-3 gap-2.5">
+    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
       {CARRY_OPTIONS.map((option) => {
         const active = carry === option.id;
         const Icon = option.icon;

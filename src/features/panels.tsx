@@ -22,14 +22,14 @@ export function Row({
   return (
     <>
       {first ? null : <Separator />}
-      <div className="flex items-center justify-between gap-6 py-3.5">
-        <div className="flex max-w-[60%] flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 py-4">
+        <div className="flex min-w-0 flex-1 flex-col gap-1 sm:max-w-[60%]">
           <Label className="text-[13.5px]">{t(title)}</Label>
           {help ? (
             <span className="text-[13px] leading-snug text-muted-foreground">{t(help)}</span>
           ) : null}
         </div>
-        <div className="shrink-0">{children}</div>
+        <div className="max-w-full shrink-0">{children}</div>
       </div>
     </>
   );
@@ -46,8 +46,8 @@ export function Seg<T extends string>({
 }) {
   const t = useT();
   return (
-    <Tabs value={value} onValueChange={(next) => onChange(next as T)}>
-      <TabsList className="h-9">
+    <Tabs value={value} onValueChange={(next) => onChange(next as T)} className="max-w-full">
+      <TabsList className="h-auto max-w-full flex-wrap justify-start gap-0.5">
         {options.map(([id, label]) => (
           <TabsTrigger key={id} value={id} className="px-3 py-1 text-[13px]">
             {t(label)}
