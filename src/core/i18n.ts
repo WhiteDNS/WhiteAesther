@@ -44,6 +44,8 @@ const FA: Record<string, string> = {
   "Keeps the SNI boundary inside separate writes.": "بخش SNI را در ارسال‌های جداگانه قرار می‌دهد.",
   "Empty uses the core default.": "خالی بماند تا پیش‌فرض هسته استفاده شود.",
   "MASQUE server name": "نام سرور MASQUE",
+  "Automatic MASQUE SNI list": "فهرست خودکار SNI برای MASQUE",
+  "Enter up to 64 domains, one per line or separated by commas or spaces. Used during automatic connection when MASQUE server name is empty.": "تا ۶۴ دامنه وارد کنید. هر دامنه را در یک خط بنویسید یا با ویرگول یا فاصله جدا کنید. این فهرست در اتصال خودکار و وقتی کادر نام سرور MASQUE خالی باشد استفاده می‌شود.",
   "WARP API host": "میزبان API وارپ",
   "WARP API server name": "نام سرور API وارپ",
   "TLS 1.3 cipher suites": "مجموعه‌رمزهای TLS 1.3",

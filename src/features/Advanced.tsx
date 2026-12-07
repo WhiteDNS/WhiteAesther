@@ -1470,6 +1470,14 @@ function AetherTlsSettings({ profile, onChange }: Pick<AdvancedProps, "profile" 
           </div>
           <div className="grid grid-cols-1 gap-4 pt-4 sm:grid-cols-2">
             <TextField label="MASQUE server name" mono value={profile.masqueSni ?? ""} onChange={(value) => set({ masqueSni: value || null })} help="Empty uses the core default." />
+            <div className="sm:col-span-2">
+              <RulesField
+                label="Automatic MASQUE SNI list"
+                value={profile.masqueSniPool ?? ""}
+                onChange={(masqueSniPool) => set({ masqueSniPool })}
+                help="Enter up to 64 domains, one per line or separated by commas or spaces. Used during automatic connection when MASQUE server name is empty."
+              />
+            </div>
             <TextField label="WARP API host" mono value={profile.apiHost ?? ""} onChange={(value) => set({ apiHost: value || null })} help="Empty uses the core default." />
             <TextField label="WARP API server name" mono value={profile.apiSni ?? ""} onChange={(value) => set({ apiSni: value || null })} help="Empty uses the core default." />
             <TextField label="TLS 1.3 cipher suites" mono value={profile.tls13Ciphers ?? ""} onChange={(value) => set({ tls13Ciphers: value || null })} help="Empty uses the core default." />

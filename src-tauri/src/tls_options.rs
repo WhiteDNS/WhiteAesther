@@ -152,6 +152,8 @@ pub(crate) fn check_runtime_core(path: &Path) -> Result<(), String> {
 #[serde(default, rename_all = "camelCase")]
 pub struct TlsOverrides {
     pub masque_sni: Option<String>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub masque_sni_pool: String,
     pub api_host: Option<String>,
     pub api_sni: Option<String>,
     pub tls13_ciphers: Option<String>,
@@ -206,7 +208,30 @@ impl TlsOverrides {
         args
     }
 
+    pub fn sni_candidates(&self) -> Result<Vec<String>, String> {
+        let error = "Enter up to 64 MASQUE SNI domain names, without URLs, ports or IP addresses.";
+        let text = &self.masque_sni_pool;
+        if text.len() > 16_384 || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+            return Err(error.into());
+        }
+        let mut names = Vec::new();
+        for raw in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | '،')).filter(|s| !s.is_empty()) {
+            let name = raw.strip_suffix('.').unwrap_or(raw).to_ascii_lowercase();
+            if name.ends_with('.') || !domain(&name) || name.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+                return Err(error.into());
+            }
+            if !names.contains(&name) {
+                names.push(name);
+                if names.len() > 64 {
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(names)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        self.sni_candidates()?;
         for (flag, value) in [
             ("masque-sni", &self.masque_sni),
             ("api-host", &self.api_host),

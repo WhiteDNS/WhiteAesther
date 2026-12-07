@@ -16,6 +16,18 @@ test("the verified recipe clears stale tactics and retains the tested IP family"
   assert.equal(session.peer, "[2001:db8::1]:443");
 });
 
+test("the session uses the verified SNI and keeps the original pool for retries", () => {
+  const profile = { ...DEFAULT_PROFILE, masqueSniPool: "first.example, second.example" };
+  const recipe = { protocol: "masque" as const, masqueTransport: "h2" as const,
+    fragmentClientHello: false, helloShape: "" as const, fragmentSize: "16-32",
+    fragmentDelay: "2-10", fragmentSni: true, ech: null, ipFamily: "v4" as const, scanMode: "turbo" as const,
+    masqueSni: "second.example" };
+  const session = profileForWinner(profile, winner({ recipe }));
+  assert.equal(session.masqueSni, "second.example");
+  assert.equal(session.masqueSniPool, profile.masqueSniPool);
+  assert.equal(session.recoveryBase?.masqueSni, null);
+});
+
 function winner(overrides: Partial<RaceWinner>): RaceWinner {
   return {
     carrier: "aether",

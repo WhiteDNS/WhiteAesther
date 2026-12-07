@@ -165,10 +165,12 @@ export function RulesField({
   invalid?: string[];
 }) {
   const t = useT();
+  const inputId = useId();
   return (
     <div className="flex flex-col gap-2">
-      <Label className="text-[13.5px]">{t(label)}</Label>
+      <Label htmlFor={inputId} className="text-[13.5px]">{t(label)}</Label>
       <Textarea
+        id={inputId}
         rows={5}
         className="font-mono text-[12.5px]"
         value={value}

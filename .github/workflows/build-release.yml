@@ -306,7 +306,7 @@ jobs:
       - name: Install Go for the Psiphon carrier
         uses: actions/setup-go@v6
         with:
-          # 1.26, not newer: psiphon-tunnel-core v2.0.41's TLS fork panics under
+          # 1.26, not newer: the Psiphon core's TLS fork panics under
           # Go 1.27 ("ConnectionState ... struct field count mismatch: 18 vs 17").
           go-version: "1.26"
           # Keyed on the pinned revision rather than a lockfile: the checkout is

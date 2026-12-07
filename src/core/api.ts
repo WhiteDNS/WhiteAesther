@@ -175,7 +175,7 @@ export async function hasGlobalIpv6(): Promise<boolean> {
 
 export type EngineRecipe = Pick<ConnectionProfile,
   "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"
->;
+> & Partial<Pick<ConnectionProfile, "masqueSni">>;
 
 export interface RaceWinner {
   recipe?: EngineRecipe | null;

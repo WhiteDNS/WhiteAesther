@@ -172,7 +172,13 @@ fn groups(p: &CoreProfile, available: &[CarrierKind], recall: &Recall) -> Vec<Gr
             routes: recovery::recipes(p, remembered, failure)
                 .into_iter()
                 .map(|r| {
-                    let budget = r.budget();
+                    let budget = if r.masque_sni.is_some()
+                        && p.tls.masque_sni.as_deref().is_none_or(|s| s.trim().is_empty())
+                    {
+                        Duration::from_secs(18)
+                    } else {
+                        r.budget()
+                    };
                     Lane {
                         kind: CarrierKind::Aether,
                         recipe: Some(r),

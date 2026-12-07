@@ -236,8 +236,9 @@ export interface ConnectionProfile {
   fragmentDelay: string;
   helloShape: "" | "records" | "compact";
   fragmentSni: boolean;
-  recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> | null;
+  recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> & Partial<Pick<ConnectionProfile, "masqueSni">> | null;
   masqueSni: string | null;
+  masqueSniPool?: string;
   apiHost: string | null;
   apiSni: string | null;
   tls13Ciphers: string | null;
