@@ -725,7 +725,7 @@ mod tests {
         changed.tls.masque_sni = Some("example.com".into());
         assert_eq!(
             groups(&changed, &[CarrierKind::Aether], &recall)[0].routes[0].name(),
-            "aether h2"
+            "aether h2 SNI example.com"
         );
     }
     #[test]
