@@ -1478,6 +1478,33 @@ function AetherTlsSettings({ profile, onChange }: Pick<AdvancedProps, "profile" 
                 help="Enter up to 64 domains, one per line or separated by commas or spaces. Used during automatic connection when MASQUE server name is empty."
               />
             </div>
+            <label className="flex flex-col gap-1.5 text-sm">
+              {t("MASQUE HTTP/3 opener")}
+              <select
+                className="rounded-md border border-input bg-background px-3 py-2"
+                value={profile.masqueOpener ?? "auto"}
+                onChange={(event) => {
+                  const opener = event.currentTarget.value;
+                  if (opener === "auto" || opener === "stun" || opener === "quic-v2" || opener === "off") {
+                    set({ masqueOpener: opener === "auto" ? null : opener });
+                  }
+                }}
+              >
+                <option value="auto">{t("Automatic")}</option>
+                <option value="stun">{t("STUN")}</option>
+                <option value="quic-v2">{t("QUIC v2")}</option>
+                <option value="off">{t("Off")}</option>
+              </select>
+            </label>
+            <TextField
+              label="WireGuard over MASQUE NAT64 relay" mono value={profile.masqueNat64 ?? ""}
+              onChange={(value) => set({ masqueNat64: value || null })}
+              help="Leave empty to disable. Enter auto, country codes (NL, GB, FI, US), or comma-separated IPv6 /96 prefixes."
+            />
+            <TextField label="HTTP/3 handshake helper" mono value={profile.masqueHandshakeVia ?? ""}
+              onChange={(value) => set({ masqueHandshakeVia: value || null })}
+              help="Enter a SOCKS5 or HTTP proxy URL, or a Psiphon country code. The tunnel moves to your connection after setup. Use HTTP/3 and allow IPv4."
+            />
             <TextField label="WARP API host" mono value={profile.apiHost ?? ""} onChange={(value) => set({ apiHost: value || null })} help="Empty uses the core default." />
             <TextField label="WARP API server name" mono value={profile.apiSni ?? ""} onChange={(value) => set({ apiSni: value || null })} help="Empty uses the core default." />
             <TextField label="TLS 1.3 cipher suites" mono value={profile.tls13Ciphers ?? ""} onChange={(value) => set({ tls13Ciphers: value || null })} help="Empty uses the core default." />

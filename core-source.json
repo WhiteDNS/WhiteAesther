@@ -1,29 +1,24 @@
 {
-  "repository": "WhiteDNS/WhiteAestherMobile",
-  "version": "2.4.0",
-  "revision": "a605c02cde5715d775748f8c0c2de3b716efe064",
-  "sourceDirectory": "native/aether",
+  "repository": "CluvexStudio/Aether",
+  "version": "2.5.0",
+  "revision": "88393a60b4976f334446ce59f125fa7426fa4ec7",
   "overlays": [
     {
       "source": "native/third-party/boring-sys-5.3",
       "destination": "third-party/boring-sys"
     }
   ],
-  "patchset": "desktop-android-parity-v1",
+  "patchset": "desktop-aether-2.5-compat-v1",
   "patches": [
     {
-      "path": "patches/aether/desktop-adapters.patch",
-      "sha256": "b9042d310326d326f10cb61d7143577ddfb37b8c89aaa990e2ccf9f94dd634c8"
-    },
-    {
-      "path": "patches/aether/desktop-post-quantum.patch",
-      "sha256": "d0813aac41ca13b99f437a1cebca988d847838d3da7fd724e367f13112309895"
+      "path": "patches/aether/desktop-compat.patch",
+      "sha256": "ac3df959efdcce9be4c988cf06cea1c6a52b3f1ff427eb6c961677db27051b62"
     }
   ],
   "upstream": {
     "repository": "CluvexStudio/Aether",
-    "version": "2.4.0",
-    "revision": "d58f9d568083129ce2c767c85054021eb3ee6a38"
+    "version": "2.5.0",
+    "revision": "88393a60b4976f334446ce59f125fa7426fa4ec7"
   },
   "requiredCommands": [
     "scan-only",
@@ -65,6 +60,20 @@
     "masque-sni",
     "extended-tls-fingerprint",
     "hello-shape",
-    "bounded-discovery"
-  ]
+    "bounded-discovery",
+    "h3-opener",
+    "wom-nat64",
+    "h3-handoff",
+    "native-masque-sni-pool"
+  ],
+  "sourcePaths": [
+    "aether",
+    "quiche",
+    "LICENSE",
+    "license-texts"
+  ],
+  "overlaySource": {
+    "repository": "WhiteDNS/WhiteAestherMobile",
+    "revision": "a605c02cde5715d775748f8c0c2de3b716efe064"
+  }
 }
