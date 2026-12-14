@@ -12,7 +12,7 @@ const expected = JSON.parse(await readFile(join(root, "core-source.json"), "utf8
 const option = (flag) => { const at = process.argv.indexOf(flag); return at < 0 ? undefined : process.argv[at + 1]; };
 const packageRoot = option("--packages");
 if (!packageRoot) throw new Error("Pass --packages <bundle directory>");
-const extensions = process.platform === "win32" ? [".msi", ".exe"] : process.platform === "darwin" ? [".dmg"] : [".deb", ".rpm", ".AppImage"];
+const extensions = process.platform === "win32" ? [".msi", ".exe", "_portable.zip"] : process.platform === "darwin" ? [".dmg"] : [".deb", ".rpm", ".AppImage"];
 const files = await walk(resolve(packageRoot));
 const packages = files.filter((path) => /^whiteaesther[_-]/i.test(basename(path)) && extensions.some((ext) => path.endsWith(ext)));
 if (!packages.length) throw new Error("No packages were found");
@@ -23,7 +23,7 @@ for (const artifact of packages) {
   try {
     if (artifact.endsWith(".msi")) {
       run("msiexec.exe", ["/a", artifact, "/qn", "/norestart", `TARGETDIR=${scratch}`]);
-    } else if (artifact.endsWith(".exe")) {
+    } else if (artifact.endsWith(".exe") || artifact.endsWith("_portable.zip")) {
       run(join(process.env.ProgramFiles || "C:\\Program Files", "7-Zip", "7z.exe"), ["x", "-y", `-o${scratch}`, artifact]);
     } else if (artifact.endsWith(".dmg")) {
       run("hdiutil", ["attach", "-readonly", "-nobrowse", "-mountpoint", scratch, artifact]);

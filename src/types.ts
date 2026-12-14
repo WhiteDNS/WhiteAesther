@@ -239,6 +239,9 @@ export interface ConnectionProfile {
   recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> & Partial<Pick<ConnectionProfile, "masqueSni">> | null;
   masqueSni: string | null;
   masqueSniPool?: string;
+  masqueOpener?: "auto" | "stun" | "quic-v2" | "off" | null;
+  masqueNat64?: string | null;
+  masqueHandshakeVia?: string | null;
   apiHost: string | null;
   apiSni: string | null;
   tls13Ciphers: string | null;

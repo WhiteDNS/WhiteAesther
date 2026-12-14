@@ -1270,6 +1270,12 @@ pub(crate) fn engine_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     set_engine_environment(&mut command, profile);
+    crate::psiphon::configure_handshake_helper(
+        app,
+        &mut command,
+        &config_dir,
+        profile.tls.masque_handshake_via.as_deref(),
+    )?;
     hide_console_window(&mut command);
     Ok(command)
 }
@@ -1363,6 +1369,7 @@ pub(crate) fn set_engine_environment(command: &mut Command, profile: &CoreProfil
     command.env("AETHER_REPROVISION", if profile.auto_reprovision { "1" } else { "0" });
 
     crate::tls_options::clear_inherited(command);
+    set_optional_env(command, "AETHER_HANDSHAKE_VIA", non_empty(profile.tls.masque_handshake_via.as_deref()));
     command.env("AETHER_CONNECT_FAST", if profile.scan_mode == "turbo" { "1" } else { "0" });
     command.env("AETHER_NETWORK_KEY", crate::route_memory::current_network().unwrap_or_else(|| "unknown".into()));
 }
@@ -3360,8 +3367,9 @@ const AETHER_HOP_OVERHEAD: Duration = Duration::from_secs(20);
 /// not connect" while the engine was still working, which is the one thing
 /// finding 4 of the Android notes says never to do to a search.
 pub(crate) fn aether_hop_timeout(profile: &CoreProfile) -> Duration {
-    scan_deadline(&profile.scan_mode)
-        + Duration::from_secs(profile.startup_secs)
+    let handoff = profile.tls.handoff_startup_floor();
+    scan_deadline(&profile.scan_mode).max(handoff)
+        + Duration::from_secs(profile.startup_secs).max(handoff)
         + AETHER_HOP_OVERHEAD
 }
 

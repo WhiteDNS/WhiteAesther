@@ -712,6 +712,47 @@ fn render_config(
     config.to_string()
 }
 
+pub(crate) fn configure_handshake_helper(
+    app: &AppHandle,
+    command: &mut std::process::Command,
+    config_dir: &Path,
+    helper: Option<&str>,
+) -> Result<(), String> {
+    if helper.map(str::trim).is_some_and(|value| {
+        value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+    }) {
+        command
+            .env("AETHER_PSIPHON_BIN", locate(app)?)
+            .env("AETHER_PSIPHON_SERVER_ENTRIES", locate_server_list(app)?)
+            .env("AETHER_PSIPHON_SPONSOR_ID", SPONSOR_ID)
+            .env("AETHER_PSIPHON_CONFIG", write_handoff_config(config_dir)?);
+    }
+    Ok(())
+}
+
+fn handoff_client_config() -> serde_json::Value {
+    // The bundled Psiphon uses its own protocol names and the desktop's signed bootstrap list.
+    serde_json::json!({
+        "LimitTunnelProtocols": [],
+        "DisableRemoteServerListFetcher": true,
+        "ServerEntrySignaturePublicKey": SERVER_ENTRY_SIGNATURE_PUBLIC_KEY.trim(),
+    })
+}
+
+fn write_handoff_config(directory: &Path) -> Result<PathBuf, String> {
+    static CONFIG: Mutex<()> = Mutex::new(());
+    let _guard = lock(&CONFIG);
+    let path = directory.join("psiphon-handoff.json");
+    let config = handoff_client_config().to_string();
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(config.as_str()) {
+        let partial = path.with_extension("part");
+        std::fs::write(&partial, config)
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .map_err(|error| format!("cannot save the Psiphon handshake settings: {error}"))?;
+    }
+    Ok(path)
+}
+
 fn locate(app: &AppHandle) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
     if let Ok(path) = std::env::var("WHITEAESTHER_PSIPHON_PATH") {
@@ -827,6 +868,17 @@ mod tests {
     /// Feeds one notice through the same function production uses.
     fn apply(snapshot: &mut PsiphonSnapshot, json: &str) -> Option<String> {
         apply_notice_to_snapshot(snapshot, &notice(json))
+    }
+
+    #[test]
+    fn regional_handoff_uses_the_bundled_psiphon_protocols_and_signed_entries() {
+        let config = handoff_client_config();
+        assert_eq!(config["LimitTunnelProtocols"], serde_json::json!([]));
+        assert_eq!(config["DisableRemoteServerListFetcher"], true);
+        assert_eq!(
+            config["ServerEntrySignaturePublicKey"],
+            SERVER_ENTRY_SIGNATURE_PUBLIC_KEY.trim()
+        );
     }
 
     #[test]
