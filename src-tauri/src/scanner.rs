@@ -64,6 +64,8 @@ where
     C: Fn() -> bool,
 {
     let started = Instant::now();
+    let handoff = p.tls.handoff_startup_floor();
+    let required_checks = if handoff.is_zero() { 2 } else { 1 };
     let mut candidates = Vec::new();
     let mut diagnostics = Vec::new();
     let mut recipes = recovery::recipes(p, None, None)
@@ -74,6 +76,9 @@ where
     deep_h3.protocol = "masque".into();
     deep_h3.masque_transport = "h3".into();
     deep_h3.scan_mode = "balanced".into();
+    if p.tls.masque_handshake_via.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+        deep_h3.ip_family = "v4".into();
+    }
     if !recipes.contains(&deep_h3) {
         recipes.push(deep_h3);
     }
@@ -93,7 +98,7 @@ where
         if started.elapsed() >= budget
             || candidates
                 .iter()
-                .filter(|c: &&ScanCandidate| c.successful_checks == 2)
+                .filter(|c: &&ScanCandidate| c.successful_checks >= required_checks)
                 .count()
                 >= target
         {
@@ -110,11 +115,10 @@ where
             match probe(
                 &profile,
                 ProbeAction::Scan,
-                left.min(Duration::from_secs(if recipe.scan_mode == "balanced" {
-                    60
-                } else {
-                    18
-                })),
+                left.min(
+                    Duration::from_secs(if recipe.scan_mode == "balanced" { 60 } else { 18 })
+                        .max(handoff),
+                ),
             ) {
                 Ok(hits) => hits,
                 Err(error) => {
@@ -134,7 +138,7 @@ where
             profile.endpoint_mode = "custom-only".into();
             profile.scan_mode = "ironclad".into();
             let mut samples = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..required_checks {
                 if !can_continue() {
                     return Err("endpoint discovery cancelled or network changed".into());
                 }
@@ -147,7 +151,7 @@ where
                     ProbeAction::Confirm,
                     budget
                         .saturating_sub(started.elapsed())
-                        .min(Duration::from_secs(25)),
+                        .min(Duration::from_secs(25).max(handoff)),
                 ) {
                     Ok(result) => {
                         if let Some(c) = result.first() {
@@ -294,7 +298,7 @@ fn scan_blocking(
         "turbo" => 60,
         "thorough" => 360,
         _ => 210,
-    });
+    }).max(p.tls.handoff_startup_floor() * 2);
     let outcome = discover_with(
         p,
         limit,
@@ -376,6 +380,12 @@ fn run_report(
         extra,
         &p.masque_transport,
     );
+    crate::psiphon::configure_handshake_helper(
+        app,
+        &mut command,
+        &config_dir,
+        p.tls.masque_handshake_via.as_deref(),
+    )?;
     command.args(["--scan-budget-ms", &budget.as_millis().to_string()]);
     let mut child = command
         .spawn()

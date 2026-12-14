@@ -9,6 +9,8 @@ mod parity_tests {
     fn a_profile_round_trip_preserves_every_extended_tls_setting() {
         let mut profile = CoreProfile::default();
         profile.tls.masque_sni = Some("example.com".into());
+        profile.tls.masque_opener = Some("stun".into());
+        profile.tls.masque_nat64 = Some("GB".into());
         profile.tls.api_host = Some("example.com".into());
         profile.tls.api_sni = Some("example.com".into());
         profile.tls.tls13_ciphers = Some("example.com".into());
@@ -34,6 +36,8 @@ mod parity_tests {
         assert!(!restored.fragment_sni);
         let args = restored.tls_args();
         assert!(args.iter().any(|v| v == "--masque-sni"));
+        assert!(args.windows(2).any(|v| v == ["--opener", "stun"]));
+        assert!(args.windows(2).any(|v| v == ["--nat64", "GB"]));
         assert!(args.iter().any(|v| v == "--api-host"));
         assert!(args.iter().any(|v| v == "--api-sni"));
         assert!(args.iter().any(|v| v == "--tls13-ciphers"));
@@ -154,6 +158,12 @@ pub struct TlsOverrides {
     pub masque_sni: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub masque_sni_pool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masque_opener: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masque_nat64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masque_handshake_via: Option<String>,
     pub api_host: Option<String>,
     pub api_sni: Option<String>,
     pub tls13_ciphers: Option<String>,
@@ -174,8 +184,17 @@ pub struct TlsOverrides {
 impl TlsOverrides {
     pub fn args(&self) -> Vec<String> {
         let mut args = Vec::new();
+        if self.masque_sni.as_deref().is_none_or(|value| value.trim().is_empty()) {
+            if let Ok(names) = self.sni_candidates() {
+                if !names.is_empty() {
+                    args.extend(["--masque-sni".into(), names.join(",")]);
+                }
+            }
+        }
         for (flag, value) in [
             ("--masque-sni", &self.masque_sni),
+            ("--opener", &self.masque_opener),
+            ("--nat64", &self.masque_nat64),
             ("--api-host", &self.api_host),
             ("--api-sni", &self.api_sni),
             ("--tls13-ciphers", &self.tls13_ciphers),
@@ -208,6 +227,14 @@ impl TlsOverrides {
         args
     }
 
+    pub(crate) fn handoff_startup_floor(&self) -> Duration {
+        match self.masque_handshake_via.as_deref().map(str::trim) {
+            None | Some("") => Duration::ZERO,
+            Some(helper) if helper.len() == 2 => Duration::from_secs(300),
+            Some(_) => Duration::from_secs(120),
+        }
+    }
+
     pub fn sni_candidates(&self) -> Result<Vec<String>, String> {
         let error = "Enter up to 64 MASQUE SNI domain names, without URLs, ports or IP addresses.";
         let text = &self.masque_sni_pool;
@@ -232,8 +259,15 @@ impl TlsOverrides {
 
     pub fn validate(&self) -> Result<(), String> {
         self.sni_candidates()?;
+        if let Some(opener) = self.masque_opener.as_deref() {
+            if !matches!(opener, "auto" | "stun" | "quic-v2" | "off") {
+                return Err("MASQUE HTTP/3 opener must be auto, stun, quic-v2 or off".into());
+            }
+        }
         for (flag, value) in [
             ("masque-sni", &self.masque_sni),
+            ("nat64", &self.masque_nat64),
+            ("handshake-via", &self.masque_handshake_via),
             ("api-host", &self.api_host),
             ("api-sni", &self.api_sni),
             ("tls13-ciphers", &self.tls13_ciphers),
@@ -282,6 +316,9 @@ use std::{
 pub(crate) fn check_with_core(path: &Path, profile: &CoreProfile) -> Result<(), String> {
     let mut command = Command::new(path);
     clear_inherited(&mut command);
+    if let Some(helper) = profile.tls.masque_handshake_via.as_deref() {
+        command.env("AETHER_HANDSHAKE_VIA", helper.trim());
+    }
     command
         .arg("--check-options")
         .args(profile.tls_args())
@@ -355,6 +392,10 @@ pub(crate) fn clear_inherited(command: &mut Command) {
         "AETHER_MASQUE_H2_FRAGMENT_DELAY",
         "AETHER_HELLO_SHAPE",
         "AETHER_MASQUE_SNI",
+        "AETHER_OPENER",
+        "AETHER_HANDSHAKE_VIA",
+        "AETHER_NAT64",
+        "AETHER_QUIC_V2",
         "AETHER_API_HOST",
         "AETHER_API_SNI",
         "AETHER_TLS13_CIPHERS",
@@ -413,6 +454,17 @@ fn address(value: &str, default_port: u16) -> bool {
 
 pub(crate) fn validate(profile: &CoreProfile) -> Result<(), String> {
     profile.tls.validate()?;
+    if let Some(helper) = profile.tls.masque_handshake_via.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        let pinned_v6 = profile.peer.as_deref().and_then(|p| p.parse::<std::net::SocketAddr>().ok()).is_some_and(|p| p.is_ipv6());
+        if profile.ip_family == "v6" || pinned_v6
+            || (!profile.auto_route && (!matches!(profile.protocol.as_str(), "masque" | "mim" | "wom") || profile.masque_transport != "h3"))
+        {
+            return Err("The handshake helper requires an HTTP/3 tunnel and an IPv4 gateway.".into());
+        }
+        if helper.contains("://") && !profile.upstream_proxy.trim().is_empty() {
+            return Err("The handshake helper proxy cannot be combined with an upstream proxy.".into());
+        }
+    }
     if !matches!(profile.hello_shape.as_str(), "" | "records" | "compact") {
         return Err("ClientHello shape must be empty, records or compact".into());
     }
@@ -527,6 +579,27 @@ pub(crate) fn validate(profile: &CoreProfile) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_pool_is_passed_only_without_a_fixed_sni() {
+        let mut tls = TlsOverrides {
+            masque_sni_pool: "first.example، second.example".into(),
+            ..Default::default()
+        };
+        assert_eq!(tls.args(), ["--masque-sni", "first.example,second.example"]);
+        tls.masque_sni = Some("fixed.example".into());
+        assert_eq!(tls.args(), ["--masque-sni", "fixed.example"]);
+    }
+
+    #[test]
+    fn handoff_deadlines_allow_for_helper_startup() {
+        let mut options = TlsOverrides::default();
+        assert_eq!(options.handoff_startup_floor(), Duration::ZERO);
+        options.masque_handshake_via = Some("http://127.0.0.1:8080".into());
+        assert_eq!(options.handoff_startup_floor(), Duration::from_secs(120));
+        options.masque_handshake_via = Some(" CA ".into());
+        assert_eq!(options.handoff_startup_floor(), Duration::from_secs(300));
+    }
     #[test]
     fn validates_resolvers_registration_and_saved_inactive_overrides() {
         let mut p = CoreProfile {

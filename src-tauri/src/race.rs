@@ -166,6 +166,7 @@ fn groups(p: &CoreProfile, available: &[CarrierKind], recall: &Recall) -> Vec<Gr
     });
     let mut result = Vec::new();
     if available.contains(&CarrierKind::Aether) {
+        let handoff = p.tls.handoff_startup_floor();
         result.push(Group {
             kind: CarrierKind::Aether,
             delay: Duration::ZERO,
@@ -178,6 +179,11 @@ fn groups(p: &CoreProfile, available: &[CarrierKind], recall: &Recall) -> Vec<Gr
                         Duration::from_secs(18)
                     } else {
                         r.budget()
+                    };
+                    let budget = if handoff.is_zero() {
+                        budget
+                    } else {
+                        budget.max(handoff * 2 + Duration::from_secs(20))
                     };
                     Lane {
                         kind: CarrierKind::Aether,

@@ -129,7 +129,12 @@ pub fn recipes(
             result.push(recipe);
         }
     };
+    let handoff = p.tls.masque_handshake_via.as_deref().is_some_and(|value| !value.trim().is_empty());
     let mut base = p.clone();
+    if handoff {
+        base.masque_transport = "h3".into();
+        base.ip_family = "v4".into();
+    }
     base.endpoint_mode = "automatic".into();
     if !matches!(base.scan_mode.as_str(), "turbo" | "balanced") {
         base.scan_mode = "balanced".into();
@@ -163,6 +168,11 @@ pub fn recipes(
         candidate.tls.masque_sni = Some(name.clone());
         candidate
     };
+    let custom_h3 = |name: &String| {
+        let mut candidate = h3.clone();
+        candidate.tls.masque_sni = Some(name.clone());
+        candidate
+    };
     // The framing that last carried traffic on *this* network goes first; with
     // nothing proven here, H2. The profile's own framing may have been won on
     // another network, which says nothing about this one.
@@ -176,8 +186,15 @@ pub fn recipes(
         }
         add(h3.clone());
     }
+    let prefer_h3 = remembered.is_some_and(|r| r.masque_transport == "h3");
     for name in &names {
-        add(custom_h2(name));
+        if prefer_h3 {
+            add(custom_h3(name));
+            add(custom_h2(name));
+        } else {
+            add(custom_h2(name));
+            add(custom_h3(name));
+        }
     }
     let mut records = h2.clone();
     records.fragment_client_hello = true;
@@ -212,9 +229,21 @@ pub fn recipes(
     let mut full = h2.clone();
     full.scan_mode = "balanced".into();
     add(full);
-    let mut mim = h2;
+    let mut mim = h2.clone();
     mim.protocol = "mim".into();
     add(mim);
+    if names.is_empty() && p.auto_route && p.tls.masque_sni.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        for name in ["cdnjs.cloudflare.com", "imagedelivery.net", "static.cloudflareinsights.com",
+                     "developers.cloudflare.com", "blog.cloudflare.com", "speed.cloudflare.com", "dash.cloudflare.com"] {
+            let mut candidate = if handoff { h3.clone() } else { h2.clone() };
+            candidate.tls.masque_sni = Some(name.into());
+            add(candidate);
+        }
+    }
+    if handoff {
+        result.retain(|r| r.masque_transport == "h3" && r.ip_family == "v4" &&
+            matches!(r.protocol.as_str(), "masque" | "mim" | "wom"));
+    }
     if let Some(recipe) = remembered {
         if result.contains(recipe) {
             result.retain(|r| r != recipe);
@@ -238,6 +267,16 @@ pub fn recipes(
         }
     }
     result
+}
+
+#[test]
+fn a_handshake_helper_keeps_automatic_recipes_on_ipv4_http3() {
+    let mut profile = CoreProfile::default();
+    profile.tls.masque_handshake_via = Some("socks5://127.0.0.1:1080".into());
+    let candidates = recipes(&profile, None, None);
+    assert!(!candidates.is_empty());
+    assert!(candidates.iter().all(|recipe| recipe.masque_transport == "h3" && recipe.ip_family == "v4"));
+    assert!(candidates.iter().any(|recipe| recipe.masque_sni.as_deref() == Some("cdnjs.cloudflare.com")));
 }
 
 pub fn conclusive_identity_error(reason: &str) -> bool {
@@ -270,15 +309,17 @@ pub fn pause_after_round(elapsed: Duration, fast_rounds: u32) -> Duration {
 mod tests {
     use super::*;
     #[test]
-    fn custom_sni_names_are_individual_h2_recipes_and_the_winner_is_reused() {
+    fn custom_sni_names_are_tried_for_both_framings_and_the_winner_is_reused() {
         let mut p = CoreProfile { auto_route: true, ..CoreProfile::default() };
         let names = (1..=64).map(|i| format!("sni{i}.example")).collect::<Vec<_>>();
         p.tls.masque_sni_pool = format!("{}, SNI1.example.، sni2.example", names.join("\n"));
         assert_eq!(p.tls.sni_candidates().unwrap(), names);
         let all = recipes(&p, None, None);
         let custom = all.iter().filter(|r| r.masque_sni.is_some()).collect::<Vec<_>>();
-        assert_eq!(custom.len(), 64);
-        assert!(custom.iter().all(|r| r.masque_transport == "h2"));
+        assert_eq!(custom.len(), 128);
+        for transport in ["h2", "h3"] {
+            assert_eq!(custom.iter().filter(|r| r.masque_transport == transport).count(), 64);
+        }
         let winner = *custom.last().unwrap();
         assert_eq!(winner.apply(&p).tls.masque_sni.as_deref(), Some("sni64.example"));
         assert_eq!(recipes(&p, Some(winner), None).first(), Some(winner));

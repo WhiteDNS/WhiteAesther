@@ -7,7 +7,7 @@ Cross-platform desktop control surface for the Aether connection core.
 The [Aether connection core](https://github.com/CluvexStudio/Aether) was created by
 [CluvexStudio](https://github.com/CluvexStudio). Credit for the original core and its networking
 work belongs to CluvexStudio and the Aether contributors. WhiteAesther provides the desktop
-interface and integration around the [shared Android Aether core](https://github.com/WhiteDNS/WhiteAestherMobile/tree/v1.16.0/native/aether).
+interface and integration around the [Aether 2.5.0](https://github.com/CluvexStudio/Aether/tree/v2.5.0).
 
 Please visit [CluvexStudio's Telegram channel](https://t.me/CluvexStudio) for updates and information
 on supporting the original developer's work. Thank you to CluvexStudio for developing Aether.
@@ -38,12 +38,14 @@ A full-device tunnel remains a roadmap item and is labeled as such in the UI.
 
 Requirements: Node.js 24+, pnpm 10+, Rust 1.88 and the platform-specific Tauri prerequisites. The unit tests are TypeScript run directly on Node's test runner, which needs 22.18 or newer for type stripping; 24 is what CI uses.
 
-Builds use the pinned Android Aether 2.4 source with desktop adapters, including BoringSSL 5.3. Prepare and compile the shared core first:
+Builds use the pinned upstream Aether 2.5.0 source with desktop compatibility code and a pinned BoringSSL 5.3 overlay. Prepare and compile the shared core first:
 
 ```sh
-git clone https://github.com/WhiteDNS/WhiteAestherMobile.git aether-source
-git -C aether-source checkout --detach 69137b169e0988aacb2e466092da67a62ebd255b
-node scripts/prepare-core.mjs --checkout aether-source --destination aether-core
+git clone https://github.com/CluvexStudio/Aether.git aether-source
+git -C aether-source checkout 88393a60b4976f334446ce59f125fa7426fa4ec7
+git clone https://github.com/WhiteDNS/WhiteAestherMobile.git aether-platform
+git -C aether-platform checkout a605c02cde5715d775748f8c0c2de3b716efe064
+node scripts/prepare-core.mjs --checkout aether-source --overlay-checkout aether-platform --destination aether-core
 cargo build --release --locked --manifest-path aether-core/aether/Cargo.toml
 ```
 

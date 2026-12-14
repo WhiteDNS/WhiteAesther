@@ -25,7 +25,8 @@ concurrency:
 env:
   # The fork adds the reporting modes the endpoint scanner needs. Pinned to a
   # commit rather than a branch so a release is reproducible.
-  AETHER_REVISION: a605c02cde5715d775748f8c0c2de3b716efe064
+  AETHER_REVISION: 88393a60b4976f334446ce59f125fa7426fa4ec7
+  AETHER_PLATFORM_REVISION: a605c02cde5715d775748f8c0c2de3b716efe064
   # BoringSSL's C++ runtime must not depend on a developer's installed VC DLLs.
   # Target-specific: ignored by the macOS/Linux jobs; also applies to Tauri.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -148,6 +149,7 @@ jobs:
             packages: |
               src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/bundle/msi/*.msi
+              src-tauri/target/release/bundle/portable/*_portable.zip
           - os: macos-latest
             name: macOS arm64
             artifact: macos-arm64
@@ -188,12 +190,19 @@ jobs:
       - name: Check out the pinned Aether core
         uses: actions/checkout@v7
         with:
-          repository: WhiteDNS/WhiteAestherMobile
+          repository: CluvexStudio/Aether
           ref: ${{ env.AETHER_REVISION }}
           path: aether-source
 
+      - name: Fetch the pinned BoringSSL compatibility overlay
+        uses: actions/checkout@v7
+        with:
+          repository: WhiteDNS/WhiteAestherMobile
+          ref: ${{ env.AETHER_PLATFORM_REVISION }}
+          path: aether-platform
+
       - name: Apply and verify the desktop core patches
-        run: node scripts/prepare-core.mjs --checkout aether-source --destination aether-core
+        run: node scripts/prepare-core.mjs --checkout aether-source --overlay-checkout aether-platform --destination aether-core
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -356,6 +365,30 @@ jobs:
         # deployment chatter, and it named the missing library exactly.
         run: pnpm tauri build --verbose --bundles "${{ matrix.bundles }}"
 
+      - name: Package Windows portable ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json -AsHashtable
+          $release = (Resolve-Path src-tauri/target/release).Path
+          $name = "WhiteAesther_$($config.version)_windows_x86_64_portable"
+          $staging = Join-Path $env:RUNNER_TEMP $name
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item -LiteralPath (Join-Path $release 'whiteaesther.exe') -Destination (Join-Path $staging 'WhiteAesther.exe')
+          foreach ($sidecar in $config.bundle.externalBin) {
+            $file = (Split-Path $sidecar -Leaf) + '.exe'
+            Copy-Item -LiteralPath (Join-Path $release $file) -Destination $staging
+          }
+          foreach ($resource in $config.bundle.resources.Values) {
+            $relativePath = $resource.TrimEnd('/')
+            $destination = Join-Path $staging $relativePath
+            New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $release $relativePath) -Destination $destination -Recurse
+          }
+          $output = Join-Path $release 'bundle/portable'
+          New-Item -ItemType Directory -Path $output -Force | Out-Null
+          [IO.Compression.ZipFile]::CreateFromDirectory($staging, (Join-Path $output "$name.zip"), [IO.Compression.CompressionLevel]::Optimal, $true)
+
       - name: Execute the core extracted from every package
         run: node scripts/verify-packaged-core.mjs --packages "src-tauri/target/release/bundle" --report "package-verification-${{ matrix.artifact }}.json"
 
@@ -457,8 +490,8 @@ jobs:
 
           # Each bundler names the same machine differently: x64, amd64 and
           # x86_64 are one architecture, aarch64 and arm64 are another. Someone
-          # choosing a download should not have to know that, so everything is
-          # rewritten to WhiteAesther_<version>_<os>_<arch>.<ext>.
+          # choosing a download should not have to know that, so installers use
+          # WhiteAesther_<version>_<os>_<arch>.<ext> after this step.
           # Matched on how each file ends rather than on an exact name, so a
           # bundler spelling an architecture differently renames correctly
           # instead of failing a release over a filename. Anything unrecognised
@@ -478,6 +511,7 @@ jobs:
               *.rpm)                                 named="linux_x86_64.rpm" ;;
               *aarch64.AppImage|*arm64.AppImage)     named="linux_arm64.AppImage" ;;
               *.AppImage)                            named="linux_x86_64.AppImage" ;;
+              "WhiteAesther_${version}_windows_x86_64_portable.zip") continue ;;
               *) echo "unrecognised package, refusing to publish it: $asset" >&2; exit 1 ;;
             esac
             mv -- "$asset" "WhiteAesther_${version}_${named}"
@@ -491,6 +525,7 @@ jobs:
             echo "renaming turned ${expected} packages into ${renamed}" >&2
             exit 1
           fi
+          test -s "WhiteAesther_${version}_windows_x86_64_portable.zip" || { echo "Windows portable ZIP is missing or empty" >&2; exit 1; }
           echo "Published assets:"
           ls -1
 
