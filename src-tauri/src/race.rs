@@ -229,6 +229,18 @@ fn trial_profile(p: &CoreProfile, lane: &Lane) -> CoreProfile {
     p.auto_reconnect = false;
     p
 }
+fn lead_with_h3(groups: &mut [Group]) {
+    if let Some(group) = groups.iter_mut().find(|group| group.kind == CarrierKind::Aether) {
+        if let Some(index) = group.routes.iter().position(|lane| {
+            lane.recipe.as_ref().is_some_and(|recipe| {
+                recipe.protocol == "masque" && recipe.masque_transport == "h3"
+            })
+        }) {
+            group.routes[..=index].rotate_right(1);
+        }
+    }
+}
+
 fn route_of(p: &CoreProfile, lane: &Lane) -> Route {
     let trial = trial_profile(p, lane);
     Route {
@@ -456,7 +468,7 @@ pub async fn race_carriers(
     profile: CoreProfile,
 ) -> Result<RaceReport, String> {
     let supervisor = supervisor.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || search_blocking(app, supervisor, profile))
+    tauri::async_runtime::spawn_blocking(move || search_blocking(app, supervisor, profile, false))
         .await
         .map_err(|e| format!("connection search failed: {e}"))?
 }
@@ -465,6 +477,7 @@ pub(crate) fn search_blocking(
     app: AppHandle,
     supervisor: CoreSupervisor,
     profile: CoreProfile,
+    prefer_h3: bool,
 ) -> Result<RaceReport, String> {
     let profile = profile
         .recovery_base
@@ -485,7 +498,10 @@ pub(crate) fn search_blocking(
         _ => Recall::default(),
     };
     let available = crate::carriers_installed(&app);
-    let groups = groups(&profile, &available, &recall);
+    let mut groups = groups(&profile, &available, &recall);
+    if prefer_h3 {
+        lead_with_h3(&mut groups);
+    }
     let supervisor = supervisor.clone();
     let started = Instant::now();
     let ceiling = groups
@@ -717,6 +733,16 @@ mod tests {
         assert_eq!(w.peer.as_deref(), Some("192.0.2.1:443"));
     }
     #[test]
+    fn h2_stall_recovery_moves_h3_ahead_of_h2_and_keeps_h2_available() {
+        let p = CoreProfile::default();
+        let mut groups = groups(&p, &[CarrierKind::Aether], &Recall::default());
+        let previous = groups[0].routes[0].name();
+        lead_with_h3(&mut groups);
+        assert_eq!(groups[0].routes[0].name(), "aether h3");
+        assert_eq!(groups[0].routes[1].name(), previous);
+    }
+
+    #[test]
     fn changed_tls_invalidates_the_recipe() {
         let p = CoreProfile::default();
         let lane = groups(&p, &[CarrierKind::Aether], &Recall::default())
@@ -727,11 +753,19 @@ mod tests {
             engine_route: Some(route_of(&p, &lane)),
             remedy: None,
         };
+        let available = [CarrierKind::Aether];
+        assert_eq!(groups(&p, &available, &recall)[0].routes[0].recipe, lane.recipe);
+
         let mut changed = p.clone();
         changed.tls.masque_sni = Some("example.com".into());
+        let actual = groups(&changed, &available, &recall);
+        let fresh = groups(&changed, &available, &Recall::default());
+        let actual_recipes = actual[0].routes.iter().map(|lane| &lane.recipe);
+        let fresh_recipes = fresh[0].routes.iter().map(|lane| &lane.recipe);
+        assert!(actual_recipes.eq(fresh_recipes));
         assert_eq!(
-            groups(&changed, &[CarrierKind::Aether], &recall)[0].routes[0].name(),
-            "aether h2 SNI example.com"
+            trial_profile(&changed, &actual[0].routes[0]).tls.masque_sni.as_deref(),
+            Some("example.com")
         );
     }
     #[test]
