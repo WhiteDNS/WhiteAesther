@@ -2814,7 +2814,14 @@ fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: S
     // transport is not getting through right now, and trying the other one is
     // worth more than a second identical pass.
     if !connected && sweep_exhausted(&message) {
-        end_fruitless_sweep(inner);
+        stop_core_for_recovery(inner, pid, "a full sweep found no gateway; trying the other transport");
+    } else if h2_keepalive_reconnect(&message)
+        && lock(&inner.session).as_ref().is_some_and(|session| {
+            session.profile.auto_route && session.profile.auto_reconnect
+                && session.profile.carriers.is_lone_aether()
+        })
+    {
+        stop_core_for_recovery(inner, pid, "H2 keepalive failed; looking for another route");
     }
 
     // The network has just proved it reaches the outside, which is the only
@@ -3026,7 +3033,7 @@ fn schedule_carrier_recovery(app: &AppHandle, inner: &Arc<SupervisorInner>,
             let mut profile=base.clone();
             if base.auto_route {
                 let result = crate::race::search_blocking(
-                    app.clone(), supervisor.clone(), base.clone(), prefer_h3 && attempt == first_attempt,
+                    app.clone(), supervisor.clone(), base.clone(), prefer_h3,
                 );
                 if !inner.is_current(generation) { return; }
                 match result {
@@ -3855,29 +3862,23 @@ fn terminal_ech_failure(message: &str) -> bool {
         || message.contains("ECH is on but there is no ECH key to offer")
 }
 
-/// Ends a session whose sweep came back empty, so the supervisor's own retry
-/// runs instead of the core quietly repeating itself.
-///
-/// Killing the child is the whole mechanism: the exit monitor sees it go, and
-/// `handle_exit` applies the attempt count, the backoff and the transport
-/// alternation that were already written and never previously reachable from
-/// this state.
-fn end_fruitless_sweep(inner: &SupervisorInner) {
+fn h2_keepalive_reconnect(message: &str) -> bool {
+    message.contains("h2 keepalive") && message.contains("reconnecting")
+}
+
+/// Lets the exit monitor run the app's recovery before the core repeats its own route.
+fn stop_core_for_recovery(inner: &SupervisorInner, pid: u32, reason: &str) {
     let mut guard = lock(&inner.child);
     let Some(child) = guard.as_mut() else {
         return;
     };
-    // Already gone, or on its way: the exit monitor owns it from here.
-    if matches!(child.try_wait(), Ok(Some(_))) {
+    if child.id() != pid || matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    let _ = child.kill();
-    drop(guard);
-    supervisor_log(
-        inner,
-        "warn",
-        "a full sweep found no gateway; trying the other transport rather than repeating it".into(),
-    );
+    if child.kill().is_ok() {
+        drop(guard);
+        supervisor_log(inner, "warn", reason.into());
+    }
 }
 
 /// Turns one line of the engine's output into snapshot state.
@@ -3955,7 +3956,11 @@ fn apply_log_to_snapshot(message: &str, snapshot: &mut CoreSnapshot, engine_owns
     }
     // An error and a reconnect are orthogonal: excluding "reconnecting" here hid the most
     // common phrasing for a failed retry ("... FAILED, reconnecting") from every UI surface.
-    if message.contains(" ERROR ") || message.starts_with("ERROR") || message.starts_with("Error:") {
+    if h2_keepalive_reconnect(message)
+        || message.contains(" ERROR ")
+        || message.starts_with("ERROR")
+        || message.starts_with("Error:")
+    {
         snapshot.last_error = Some(strip_logger_prefix(message));
     }
 }
@@ -4433,6 +4438,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn h2_keepalive_warning_keeps_the_reason_for_automatic_recovery() {
+        let mut snapshot = CoreSnapshot {
+            state: "connected".into(),
+            transport: Some("masque-h2".into()),
+            ..CoreSnapshot::default()
+        };
+        let ping = "[h2] keepalive ping failed: broken pipe";
+        assert!(!h2_keepalive_reconnect(ping));
+        apply_log_to_snapshot(ping, &mut snapshot, true);
+        assert_eq!(snapshot.state, "connected");
+        assert!(snapshot.last_error.is_none());
+
+        let ended = "[-] MASQUE tunnel ended: masque: h2 keepalive: broken pipe; reconnecting";
+        assert!(h2_keepalive_reconnect(ended));
+        apply_log_to_snapshot(ended, &mut snapshot, true);
+        assert_eq!(snapshot.state, "reconnecting");
+        assert!(snapshot.last_error.unwrap().contains("h2 keepalive: broken pipe"));
+        assert!(!h2_keepalive_reconnect("[-] MASQUE tunnel ended: QUIC timeout; reconnecting"));
+    }
 
     #[test]
     fn ech_policy_errors_are_captured_and_distinguished_from_server_rejection() {
