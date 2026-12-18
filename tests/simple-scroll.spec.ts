@@ -13,10 +13,14 @@ test.beforeEach(async ({ page }) => {
       transformCallback: () => 1,
       invoke: async (command: string, args: any) => {
         if (command === 'load_profile') return profile;
-        if (command === 'core_status') return {
-          ...idle, state: 'connected', transport: 'wireguard', endpoint: 'NL',
-          latencyMs: 258, startedAt: Date.now() - 70_000,
-        };
+        if (command === 'core_status') {
+          const pq = new URLSearchParams(location.search).get('pq');
+          return {
+            ...idle, state: pq === 'retry' ? 'reconnecting' : 'connected',
+            transport: pq ? 'masque-h3' : 'wireguard', postQuantum: pq ? pq !== 'classic' : null,
+            endpoint: 'NL', latencyMs: 258, startedAt: Date.now() - 70_000,
+          };
+        }
         if (command === 'core_logs') return [];
         if (command === 'runtime_info') return { os: 'windows', arch: 'x86_64' };
         if (command === 'probe_core') return { available: true, path: 'aether.exe', version: 'aether 2.3.0', message: 'Ready' };
@@ -70,4 +74,17 @@ test('the exit card shows the country flag and its name', async ({ page }) => {
   const flag = page.locator('img[src^="data:image/svg+xml"]');
   await expect(flag).toBeVisible();
   expect(await flag.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+});
+
+test('the PQE indicator follows the active connection', async ({ page }) => {
+  const hybrid = page.getByText('Protected by post-quantum encryption', { exact: true });
+  const classic = page.getByText('Standard TLS · Post-quantum inactive', { exact: true });
+  await page.goto('/?pq=hybrid');
+  await expect(hybrid).toBeVisible();
+  await page.goto('/?pq=classic');
+  await expect(hybrid).toHaveCount(0);
+  await expect(classic).toBeVisible();
+  await page.goto('/?pq=retry');
+  await expect(hybrid).toHaveCount(0);
+  await expect(classic).toHaveCount(0);
 });

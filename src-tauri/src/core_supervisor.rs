@@ -75,6 +75,7 @@ pub struct CoreProfile {
     pub carriers: CarrierChain,
     pub protocol: String,
     pub masque_transport: String,
+    pub masque_opener: Option<String>,
     pub scan_mode: String,
     pub ip_family: String,
     pub socks_address: String,
@@ -221,6 +222,7 @@ impl Default for CoreProfile {
             carriers: CarrierChain::default(),
             protocol: "masque".into(),
             masque_transport: "h2".into(),
+            masque_opener: None,
             scan_mode: "balanced".into(),
             ip_family: "both".into(),
             socks_address: "127.0.0.1:1819".into(),
@@ -283,6 +285,9 @@ impl Default for CoreProfile {
 
 impl CoreProfile {
     pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.masque_opener.as_deref().is_some_and(|value| !matches!(value, "auto" | "stun" | "quic-v2" | "off")) {
+            return Err("Invalid MASQUE opener".into());
+        }
         require_one_of("protocol", &self.protocol, &["masque", "wg", "gool", "mim", "wom"])?;
         require_one_of("MASQUE transport", &self.masque_transport, &["h2", "h3"])?;
         require_one_of(
@@ -522,6 +527,7 @@ pub struct CoreSnapshot {
     pub core_path: Option<String>,
     pub version: Option<String>,
     pub transport: Option<String>,
+    pub post_quantum: Option<bool>,
     pub endpoint: Option<String>,
     pub socks_address: String,
     pub latency_ms: Option<f64>,
@@ -546,6 +552,7 @@ impl Default for CoreSnapshot {
             core_path: None,
             version: None,
             transport: None,
+            post_quantum: None,
             endpoint: None,
             socks_address: "127.0.0.1:1819".into(),
             latency_ms: None,
@@ -1361,6 +1368,7 @@ pub(crate) fn set_engine_environment(command: &mut Command, profile: &CoreProfil
     command.env("AETHER_REPROVISION", if profile.auto_reprovision { "1" } else { "0" });
 
     crate::tls_options::clear_inherited(command);
+    set_optional_env(command, "AETHER_OPENER", profile.masque_opener.as_deref());
     command.env("AETHER_CONNECT_FAST", if profile.scan_mode == "turbo" { "1" } else { "0" });
     command.env("AETHER_NETWORK_KEY", crate::route_memory::current_network().unwrap_or_else(|| "unknown".into()));
 }
@@ -1404,6 +1412,7 @@ fn launch(
             core_path: Some(core_path.to_string_lossy().into_owned()),
             version: Some(version),
             transport: Some(transport_label(profile).into()),
+            post_quantum: None,
             endpoint: None,
             socks_address: profile.socks_address.clone(),
             latency_ms: None,
@@ -1424,14 +1433,14 @@ fn launch(
     supervisor_log(inner, "info", session_summary(profile, attempt));
 
     if let Some(stdout) = stdout {
-        spawn_log_reader(app.clone(), inner.clone(), stdout, "stdout");
+        spawn_log_reader(app.clone(), inner.clone(), stdout, "stdout", pid);
     }
     if let Some(stderr) = stderr {
-        spawn_log_reader(app.clone(), inner.clone(), stderr, "stderr");
+        spawn_log_reader(app.clone(), inner.clone(), stderr, "stderr", pid);
     }
     if supervised {
         spawn_exit_monitor(app.clone(), inner.clone(), generation);
-        spawn_route_watch(app.clone(), inner.clone(), generation);
+        spawn_route_watch(app.clone(), inner.clone(), generation, attempt);
     }
 
     Ok(())
@@ -2152,11 +2161,12 @@ fn spawn_log_reader<R: Read + Send + 'static>(
     inner: Arc<SupervisorInner>,
     reader: R,
     stream: &'static str,
+    pid: u32,
 ) {
     thread::spawn(move || {
         for line in BufReader::new(reader).lines() {
             match line {
-                Ok(line) => record_log(&app, &inner, stream, line),
+                Ok(line) => record_log(&app, &inner, stream, line, pid),
                 // Skip an undecodable line, do not end the stream. map_while(Result::ok) stopped
                 // the whole reader on the first non-UTF-8 byte, which silently froze every piece
                 // of state this stream feeds — including the only path out of "connected".
@@ -2193,7 +2203,7 @@ const ROUTE_WATCH: Duration = Duration::from_secs(10);
 ///
 /// Nothing in the app noticed, because a handshake through a congested tunnel is
 /// still quick -- so the status chart read healthy while no page would load.
-fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u64) {
+fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u64, mut attempt: u32) {
     thread::spawn(move || {
         let mut streak = 0u32;
         loop {
@@ -2215,7 +2225,10 @@ fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u6
                 return;
             };
             match crate::latency::round_trip_ms(address) {
-                Some(ms) if ms < BAD_ROUTE_MS => streak = 0,
+                Some(ms) if ms < BAD_ROUTE_MS => {
+                    streak = 0;
+                    attempt = 0;
+                }
                 _ => streak += 1,
             }
             if streak < BAD_ROUTE_STREAK {
@@ -2224,80 +2237,56 @@ fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u6
             if !inner.is_current(generation) {
                 return;
             }
-            rescan_bad_route(&app, &inner, generation);
+            recover_bad_route(&app, &inner, generation, attempt);
             return;
         }
     });
 }
 
-/// Reconnects without the cached gateway, keeping everything else as it was.
-///
-/// The transport is deliberately left alone. Alternating H2 and H3 is the answer
-/// to a transport that cannot get through at all; here it plainly can, and the
-/// edge behind it is what went bad -- moving a working transport to one this
-/// network may block would trade a slow tunnel for no tunnel.
-///
-/// The retry budget is untouched for the same reason: this is not a failed
-/// attempt, it is a good connection being replaced with a better one.
-fn rescan_bad_route(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64) {
-    let profile = {
-        let mut guard = lock(&inner.session);
-        let Some(session) = guard.as_mut() else {
-            return;
-        };
-        if session.generation != generation {
+/// Sends a tunnel that cannot carry usable traffic through normal recovery.
+fn recover_bad_route(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64, attempt: u32) {
+    let next = generation + 1;
+    {
+        let mut child = lock(&inner.child);
+        if child.is_none() {
             return;
         }
-        // For the rest of this session. A cache that has already served one bad
-        // gateway has not earned another chance before the next launch.
-        session.profile.quick_reconnect = false;
-        session.attempt = 0;
-        session.profile.clone()
-    };
-
-    supervisor_log(
-        inner,
-        "warn",
-        format!(
-            "this gateway has been slower than {}ms for {} checks in a row; searching for a \n             better one rather than staying on it",
-            BAD_ROUTE_MS as u64, BAD_ROUTE_STREAK
-        ),
-    );
-
-    // Same shape as an explicit reconnect: invalidate, stop, start. Bumping the
-    // generation first stops the old child's monitors from treating the kill
-    // below as a crash and racing this with a retry of their own.
-    let next = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut sessions = lock(&inner.session);
+        let Some(session) = sessions.as_mut().filter(|session| session.generation == generation) else {
+            return;
+        };
+        // Invalidate the exit monitor before stopping the child we own.
+        if inner.generation.compare_exchange(generation, next, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        session.generation = next;
+        mark_unusable_route(session, attempt);
+        if let Some(child) = child.take().as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
     app.state::<Chain>().stop();
-    if let Some(child) = lock(&inner.child).take().as_mut() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    // The proxy is re-applied when the new tunnel reports itself up; leaving it
-    // pointed at the old one would strand traffic in the gap.
-    clear_system_proxy(app, inner);
+    handle_exit(app, inner, next, format!(
+        "The gateway timed out or took at least {}ms for {} consecutive checks",
+        BAD_ROUTE_MS as u64, BAD_ROUTE_STREAK,
+    ));
+}
 
-    *lock(&inner.session) = Some(Session { generation: next, profile: profile.clone(), attempt: 0 });
-    {
-        let mut snapshot = lock(&inner.snapshot);
-        snapshot.state = "reconnecting".into();
-        snapshot.pid = None;
-        snapshot.status_message = Some("Finding a faster gateway".into());
-        mark_snapshot_dirty(inner);
-    }
-    if let Err(error) = launch(app, inner, &profile, 0, next, true) {
-        handle_exit(app, inner, next, error);
-    }
+fn mark_unusable_route(session: &mut Session, attempt: u32) {
+    session.profile.quick_reconnect = false;
+    // The engine can report connected before the first real traffic check.
+    session.attempt = attempt;
 }
 
 fn spawn_exit_monitor(app: AppHandle, inner: Arc<SupervisorInner>, generation: u64) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(350));
-        if !inner.is_current(generation) {
-            return;
-        }
         let exit = {
             let mut guard = lock(&inner.child);
+            if !inner.is_current(generation) {
+                return;
+            }
             // Taken by a stop, or by a newer session. Either way this process is
             // no longer the one being supervised.
             let Some(child) = guard.as_mut() else {
@@ -2441,7 +2430,13 @@ fn give_up(
 fn handle_exit(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64, reason: String) {
     // A required key that cannot be fetched or parsed cannot be repaired by
     // restarting the same sidecar, including while the kill switch is holding.
-    let detail = lock(&inner.snapshot).last_error.clone();
+    let (detail, h2) = {
+        let snapshot = lock(&inner.snapshot);
+        (snapshot.last_error.clone(), matches!(snapshot.transport.as_deref(),
+            Some("masque-h2" | "wireguard-over-masque-h2")))
+    };
+    let prefer_h3 = h2 && (reason.starts_with("The gateway timed out")
+        || detail.as_deref().is_some_and(|message| message.contains("h2 keepalive")));
     let automatic = lock(&inner.session).as_ref().is_some_and(|session| session.profile.auto_route);
     if let Some(detail) = detail.filter(|message| terminal_ech_failure(message) && !automatic) {
         let profile = {
@@ -2483,7 +2478,7 @@ fn handle_exit(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64, r
             snapshot.status_message = Some("Finding another connection method".into());
             mark_snapshot_dirty(inner);
         }
-        schedule_carrier_recovery(app, inner, next, base_profile, attempt, holding);
+        schedule_carrier_recovery(app, inner, next, base_profile, attempt, holding, prefer_h3);
         return;
     }
 
@@ -2763,7 +2758,7 @@ fn supervisor_log(inner: &SupervisorInner, level: &str, message: String) {
     push_log(inner, "supervisor", level, message);
 }
 
-fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: String) {
+fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: String, pid: u32) {
     let message = message.trim().to_string();
     push_log(inner, stream, log_level(&message), message.clone());
 
@@ -2786,10 +2781,13 @@ fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: S
         // stop_inner and the exit monitor clear it -- so one guard covers the stop
         // path and the crash path together. Lines still reach the Diagnostics
         // stream above; they just stop driving security state.
-        if snapshot.pid.is_none() {
-            false
+        if snapshot.pid != Some(pid) {
+            return;
         } else {
             let before = snapshot.clone();
+            if stream == "stdout" && engine_owns_route {
+                apply_masque_key_status(&message, &mut snapshot);
+            }
             apply_log_to_snapshot(&message, &mut snapshot, engine_owns_route);
             let connected = snapshot.state == "connected";
             if connected {
@@ -3012,7 +3010,7 @@ const CARRIER_WATCH: Duration = Duration::from_secs(2);
 /// The caller has stopped the old hops. A kill-switch proxy stays applied
 /// until a replacement route is ready; a user stop invalidates this generation.
 fn schedule_carrier_recovery(app: &AppHandle, inner: &Arc<SupervisorInner>,
-    generation: u64, base: CoreProfile, first_attempt: u32, holding: bool) {
+    generation: u64, base: CoreProfile, first_attempt: u32, holding: bool, prefer_h3: bool) {
     let app=app.clone();
     let inner=inner.clone();
     thread::spawn(move || {
@@ -3026,7 +3024,9 @@ fn schedule_carrier_recovery(app: &AppHandle, inner: &Arc<SupervisorInner>,
             let supervisor=CoreSupervisor{inner:inner.clone()};
             let mut profile=base.clone();
             if base.auto_route {
-                let result=crate::race::search_blocking(app.clone(),supervisor.clone(),base.clone());
+                let result = crate::race::search_blocking(
+                    app.clone(), supervisor.clone(), base.clone(), prefer_h3 && attempt == first_attempt,
+                );
                 if !inner.is_current(generation) { return; }
                 match result {
                     Ok(report) if report.cancelled => return,
@@ -3186,7 +3186,7 @@ fn carrier_died(
 
     if let Some((profile, attempt)) = retry.filter(|(profile,_)|profile.auto_reconnect) {
         if !holding { clear_system_proxy(app, inner); }
-        schedule_carrier_recovery(app, inner, next, profile, attempt, holding);
+        schedule_carrier_recovery(app, inner, next, profile, attempt, holding, false);
         return;
     }
 
@@ -3888,6 +3888,14 @@ fn end_fruitless_sweep(inner: &SupervisorInner) {
 /// measured `connection reset` makes a routine event rather than a rare one.
 /// The state still follows the line: a hop that came back is a chain that is
 /// carrying again.
+fn apply_masque_key_status(message: &str, snapshot: &mut CoreSnapshot) {
+    match message {
+        "whiteaesther-masque-pq: hybrid" => snapshot.post_quantum = Some(true),
+        "whiteaesther-masque-pq: classical" => snapshot.post_quantum = Some(false),
+        _ => {}
+    }
+}
+
 fn apply_log_to_snapshot(message: &str, snapshot: &mut CoreSnapshot, engine_owns_route: bool) {
     if message.contains("hunting for a working") || message.contains("verifying cached") {
         snapshot.state = "scanning".into();
@@ -3939,6 +3947,9 @@ fn apply_log_to_snapshot(message: &str, snapshot: &mut CoreSnapshot, engine_owns
     }
     if message.contains("reconnecting") {
         snapshot.state = "reconnecting".into();
+    }
+    if matches!(snapshot.state.as_str(), "scanning" | "reconnecting") {
+        snapshot.post_quantum = None;
     }
     // An error and a reconnect are orthogonal: excluding "reconnecting" here hid the most
     // common phrasing for a failed retry ("... FAILED, reconnecting") from every UI surface.
@@ -4406,6 +4417,19 @@ pub(crate) fn hide_console_window(_command: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn masque_key_status_ignores_handshake_logs_and_resets_for_reconnect() {
+        let mut snapshot = super::CoreSnapshot::default();
+        super::apply_masque_key_status("handshake established; key group=X25519MLKEM768", &mut snapshot);
+        assert_eq!(snapshot.post_quantum, None);
+        super::apply_masque_key_status("whiteaesther-masque-pq: hybrid", &mut snapshot);
+        assert_eq!(snapshot.post_quantum, Some(true));
+        super::apply_log_to_snapshot("MASQUE tunnel ended; reconnecting", &mut snapshot, true);
+        assert_eq!(snapshot.post_quantum, None);
+        super::apply_masque_key_status("whiteaesther-masque-pq: classical", &mut snapshot);
+        assert_eq!(snapshot.post_quantum, Some(false));
+    }
+
     use super::*;
 
     #[test]
@@ -4831,6 +4855,21 @@ mod tests {
         profile.peer = Some("162.159.192.18:443".into());
         profile.carriers = CarrierChain { first: CarrierKind::Psiphon, second: None };
         assert!(profile.validate().is_ok());
+    }
+
+    #[test]
+    fn unusable_retry_keeps_its_place_in_recovery_after_the_core_reports_connected() {
+        let mut current = Session { generation: 1, profile: pinned("custom-first"), attempt: 0 };
+        current.profile.auto_reconnect = true;
+        current.profile.quick_reconnect = true;
+        mark_unusable_route(&mut current, 1);
+        let mut session = Some(current);
+        let ExitDecision::Retry { attempt, profile } = decide_exit(&mut session, 1, false) else {
+            panic!("expected another retry");
+        };
+        assert_eq!(attempt, 2);
+        assert!(!profile.quick_reconnect);
+        assert_eq!(profile_for_attempt(&profile, attempt).endpoint_mode, "automatic");
     }
 
     #[test]

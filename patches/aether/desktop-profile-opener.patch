@@ -1,0 +1,121 @@
+--- a/aether/src/quic.rs
++++ b/aether/src/quic.rs
+@@ -231,6 +231,95 @@
+     pkt
+ }
+ 
++async fn send_profile_opener(
++    sock: &UdpSocket, target: SocketAddr, wait: Duration, tries: usize, allow_default_bait: bool,
++) {
++    match std::env::var("AETHER_OPENER").as_deref() {
++        Ok("off") => {}
++        Ok("stun") => {
++            for packet in connectivity_checks() {
++                let result = if sock.peer_addr().is_ok() {
++                    sock.send(&packet).await
++                } else {
++                    sock.send_to(&packet, target).await
++                };
++                if let Err(error) = result {
++                    log::debug!("[opener] STUN send failed: {error}");
++                }
++            }
++        }
++        Ok("quic-v2") => send_version_bait(sock, target, wait, tries).await,
++        _ if allow_default_bait && quic_v2_bait_enabled() => {
++            send_version_bait(sock, target, wait, tries).await;
++        }
++        _ => {}
++    }
++}
++
++// The ICE-style STUN requests below are carried from CluvexStudio/Aether v2.5.0.
++const STUN_BINDING_REQUEST: u16 = 0x0001;
++const STUN_MAGIC_COOKIE: u32 = 0x2112_a442;
++const STUN_FINGERPRINT_MASK: u32 = 0x5354_554e;
++const PEER_REFLEXIVE_PRIORITY: u32 = 0x6e7f_1eff;
++
++fn connectivity_checks() -> [Vec<u8>; 2] {
++    use rand::{Rng, RngExt};
++    const ICE_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++    let mut rng = rand::rng();
++    let mut username = [b':'; 9];
++    for (at, byte) in username.iter_mut().enumerate() {
++        if at != 4 {
++            *byte = ICE_CHARS[rng.random_range(0..ICE_CHARS.len())];
++        }
++    }
++    let mut tie_breaker = [0u8; 8];
++    rng.fill_bytes(&mut tie_breaker);
++    [
++        connectivity_check(&username, &tie_breaker),
++        connectivity_check(&username, &tie_breaker),
++    ]
++}
++
++fn connectivity_check(username: &[u8], tie_breaker: &[u8; 8]) -> Vec<u8> {
++    use rand::Rng;
++    let mut rng = rand::rng();
++    let mut transaction = [0u8; 12];
++    let mut integrity = [0u8; 20];
++    rng.fill_bytes(&mut transaction);
++    rng.fill_bytes(&mut integrity);
++
++    let mut message = Vec::with_capacity(108);
++    message.extend_from_slice(&STUN_BINDING_REQUEST.to_be_bytes());
++    message.extend_from_slice(&[0, 0]);
++    message.extend_from_slice(&STUN_MAGIC_COOKIE.to_be_bytes());
++    message.extend_from_slice(&transaction);
++    put_attribute(&mut message, 0x0006, username);
++    put_attribute(&mut message, 0xc057, &[0, 1, 0, 10]);
++    put_attribute(&mut message, 0x802a, tie_breaker);
++    put_attribute(&mut message, 0x0024, &PEER_REFLEXIVE_PRIORITY.to_be_bytes());
++    put_attribute(&mut message, 0x0008, &integrity);
++    let length = (message.len() - 20 + 8) as u16;
++    message[2..4].copy_from_slice(&length.to_be_bytes());
++    let fingerprint = crc32(&message) ^ STUN_FINGERPRINT_MASK;
++    put_attribute(&mut message, 0x8028, &fingerprint.to_be_bytes());
++    message
++}
++
++fn put_attribute(message: &mut Vec<u8>, kind: u16, value: &[u8]) {
++    message.extend_from_slice(&kind.to_be_bytes());
++    message.extend_from_slice(&(value.len() as u16).to_be_bytes());
++    message.extend_from_slice(value);
++    message.resize(message.len().next_multiple_of(4), 0);
++}
++
++fn crc32(data: &[u8]) -> u32 {
++    !data.iter().fold(u32::MAX, |crc, byte| {
++        (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
++            (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
++        })
++    })
++}
++
+ async fn send_version_bait(sock: &UdpSocket, target: SocketAddr, wait: Duration, tries: usize) {
+     let bait = build_version_bait();
+     let connected = sock.peer_addr().is_ok();
+@@ -336,10 +425,8 @@
+     let local = init_sock.local_addr()?;
+     let init_sock = Arc::new(init_sock);
+ 
+-    if cfg.version_bait && quic_v2_bait_enabled() {
+-        let target = crate::upstream::relay_target(local, peer);
+-        send_version_bait(&init_sock, target, QUIC_V2_BAIT_WAIT, 2).await;
+-    }
++    let target = crate::upstream::relay_target(local, peer);
++    send_profile_opener(&init_sock, target, QUIC_V2_BAIT_WAIT, 2, cfg.version_bait).await;
+ 
+     let (net_tx, mut net_rx) = mpsc::channel::<NetPacket>(net_queue());
+ 
+@@ -996,8 +1083,6 @@
+     let start = Instant::now();
+     let deadline = start + p.timeout;
+ 
+-    if quic_v2_bait_enabled() {
+-        send_version_bait(&sock, p.peer, Duration::from_millis(500), 1).await;
+-    }
++    send_profile_opener(&sock, p.peer, Duration::from_millis(500), 1, true).await;
+ 
+     noize::pre_handshake(&sock, p.peer, &p.noize).await;

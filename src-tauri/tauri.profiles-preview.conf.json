@@ -1,0 +1,1 @@
+{"identifier":"com.whitedns.whiteaesther.profilespreview","productName":"WhiteAesther Profiles Preview","build":{"beforeBuildCommand":"node node_modules/typescript/bin/tsc && node node_modules/vite/bin/vite.js build"},"app":{"windows":[{"title":"WhiteAesther Profiles Preview","width":1340,"height":860,"minWidth":640,"minHeight":560,"center":true}]}}

@@ -17,6 +17,8 @@ pub struct EngineRecipe {
     pub ech: Option<String>,
     pub ip_family: String,
     pub scan_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masque_sni: Option<String>,
 }
 
 impl EngineRecipe {
@@ -32,6 +34,7 @@ impl EngineRecipe {
             ech: p.ech.clone(),
             ip_family: p.ip_family.clone(),
             scan_mode: p.scan_mode.clone(),
+            masque_sni: p.tls.masque_sni.clone(),
         }
     }
 
@@ -47,6 +50,9 @@ impl EngineRecipe {
         p.ech = self.ech.clone();
         p.ip_family = self.ip_family.clone();
         p.scan_mode = self.scan_mode.clone();
+        if self.masque_sni.is_some() || !p.tls.masque_sni_pool.trim().is_empty() {
+            p.tls.masque_sni = self.masque_sni.clone();
+        }
         p
     }
 
@@ -76,6 +82,9 @@ impl EngineRecipe {
         }
         if self.ip_family == "v6" {
             label.push_str("+ipv6");
+        }
+        if let Some(sni) = &self.masque_sni {
+            label.push_str(&format!(" SNI {sni}"));
         }
         label
     }
@@ -142,6 +151,18 @@ pub fn recipes(
     h2.hello_shape.clear();
     let mut h3 = h2.clone();
     h3.masque_transport = "h3".into();
+    let names = if p.auto_route && p.tls.masque_sni.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        p.tls.sni_candidates().unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let custom_h2 = |name: &String| {
+        let mut candidate = h2.clone();
+        candidate.fragment_client_hello = p.fragment_client_hello;
+        candidate.hello_shape = p.hello_shape.clone();
+        candidate.tls.masque_sni = Some(name.clone());
+        candidate
+    };
     // The framing that last carried traffic on *this* network goes first; with
     // nothing proven here, H2. The profile's own framing may have been won on
     // another network, which says nothing about this one.
@@ -150,7 +171,13 @@ pub fn recipes(
         add(h2.clone());
     } else {
         add(h2.clone());
+        for name in names.iter().take(2) {
+            add(custom_h2(name));
+        }
         add(h3.clone());
+    }
+    for name in &names {
+        add(custom_h2(name));
     }
     let mut records = h2.clone();
     records.fragment_client_hello = true;
@@ -242,6 +269,29 @@ pub fn pause_after_round(elapsed: Duration, fast_rounds: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_sni_names_are_individual_h2_recipes_and_the_winner_is_reused() {
+        let mut p = CoreProfile { auto_route: true, ..CoreProfile::default() };
+        let names = (1..=64).map(|i| format!("sni{i}.example")).collect::<Vec<_>>();
+        p.tls.masque_sni_pool = format!("{}, SNI1.example.، sni2.example", names.join("\n"));
+        assert_eq!(p.tls.sni_candidates().unwrap(), names);
+        let all = recipes(&p, None, None);
+        let custom = all.iter().filter(|r| r.masque_sni.is_some()).collect::<Vec<_>>();
+        assert_eq!(custom.len(), 64);
+        assert!(custom.iter().all(|r| r.masque_transport == "h2"));
+        let winner = *custom.last().unwrap();
+        assert_eq!(winner.apply(&p).tls.masque_sni.as_deref(), Some("sni64.example"));
+        assert_eq!(recipes(&p, Some(winner), None).first(), Some(winner));
+        assert!(EngineRecipe::from_profile(&p).apply(&winner.apply(&p)).tls.masque_sni.is_none());
+        p.tls.masque_sni = Some("manual.example".into());
+        assert!(recipes(&p, None, None).iter().all(|r| r.masque_sni.as_deref() == Some("manual.example")));
+        for invalid in ["https://example.org", "example.org:443", "192.0.2.1", "example.org.."] {
+            p.tls.masque_sni_pool = invalid.into();
+            assert!(p.tls.validate().is_err(), "{invalid}");
+        }
+        p.tls.masque_sni_pool = names.join("\n") + "\nextra.example";
+        assert!(p.tls.validate().is_err());
+    }
     #[test]
     fn every_android_recovery_tactic_is_reachable_and_bounded() {
         let p = CoreProfile::default();

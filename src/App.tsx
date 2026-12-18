@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpCircle, BadgeCheck, Search, ShieldAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Advanced } from "@/features/Advanced";
+import { AetherProfiles } from "@/features/AetherProfiles";
+import { LIBRARY_KEY, activeProfile, applyProfile as applyAetherProfile, loadLibrary, type ProfileLibrary } from "@/core/aetherProfiles";
 import { Simple } from "@/features/Simple";
 import { type CarryMode, carryFromProfile } from "@/features/carry";
 import { SAMPLE_MS, type Sample, append } from "@/features/latency";
@@ -42,6 +44,8 @@ export default function App() {
     () => (localStorage.getItem(MODE_KEY) as Mode | null) ?? "simple",
   );
   const [profile, setProfile] = useState<ConnectionProfile>(DEFAULT_PROFILE);
+  const [aetherLibrary, setAetherLibrary] = useState(loadLibrary);
+  const [aetherProfilesOpen, setAetherProfilesOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<CoreSnapshot>(IDLE_SNAPSHOT);
   const [probe, setProbe] = useState<CoreProbe>({
     available: false, path: null, version: null, message: "Checking core…",
@@ -64,7 +68,12 @@ export default function App() {
   useEffect(() => {
     applyLanguage(language);
   }, [language]);
-  const effective = useMemo(() => withNormalizedEndpoint(profile), [profile]);
+  const imported = useMemo(() => activeProfile(aetherLibrary), [aetherLibrary]);
+  const effective = useMemo(() => withNormalizedEndpoint(applyAetherProfile(profile, imported)), [profile, imported]);
+  function changeAetherLibrary(next: ProfileLibrary) {
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify(next));
+    setAetherLibrary(next);
+  }
 
   const notify = useCallback((title: string, message: string, error?: boolean) => {
     setToast({ title, message, error });
@@ -261,7 +270,7 @@ export default function App() {
     const timer = window.setTimeout(() => setSettledRouting(routingKey), 1500);
     return () => window.clearTimeout(timer);
   }, [routingKey]);
-  const restartKey = `${effective.ipFamily}|${ruleListsVersion}|${settledRouting}`;
+  const restartKey = `${effective.ipFamily}|${ruleListsVersion}|${settledRouting}|${JSON.stringify(aetherLibrary.selected)}`;
   const lastRestartKey = useRef(restartKey);
   useEffect(() => {
     if (lastRestartKey.current === restartKey) return;
@@ -328,7 +337,7 @@ export default function App() {
       if (!desktop) {
         localStorage.setItem("whiteaesther-profile", JSON.stringify(profile));
       } else {
-        const saved = await persistProfile(effective);
+        const saved = await persistProfile(withNormalizedEndpoint(profile));
         // The response owns only the draft submitted by this Save. Any edit
         // creates a new object, including clearing a field or changing a secret.
         setProfile((current) => current !== profile ? current : ({
@@ -341,7 +350,7 @@ export default function App() {
     } catch (error) {
       showError(error);
     }
-  }, [desktop, profile, effective, notify, showError]);
+  }, [desktop, profile, notify, showError]);
 
   /**
    * A switch flipped on the Simple screen has to survive the session, so this
@@ -424,20 +433,23 @@ export default function App() {
     const next: ConnectionProfile = { ...profile, scanMode: "stealth" };
     setProfile(next);
     try {
-      setSnapshot(await startCore(withNormalizedEndpoint(next)));
+      setSnapshot(await startCore(withNormalizedEndpoint(applyAetherProfile(next, imported))));
     } catch (error) {
       showError(error);
     }
-  }, [profile, showError]);
+  }, [profile, imported, showError]);
 
   return (
     <div className="flex h-full flex-col bg-background">
-      <header className="flex h-[56px] shrink-0 items-center justify-between border-b bg-[linear-gradient(180deg,hsl(var(--card-top)),hsl(var(--card)))] px-[18px] shadow-[inset_0_1px_0_hsl(0_0%_100%/0.03)]">
-        <div className="flex items-center gap-2.5">
+      <header className="flex h-[56px] shrink-0 items-center justify-between gap-3 border-b bg-[linear-gradient(180deg,hsl(var(--card-top)),hsl(var(--card)))] px-4 shadow-[inset_0_1px_0_hsl(0_0%_100%/0.03)] lg:px-6">
+        <div className="flex shrink-0 items-center gap-2.5">
           <img src={logo} alt="" className="size-[26px] rounded-[7px]" />
           <span className="text-[14.5px] font-semibold tracking-tight">WhiteAesther</span>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <Button variant="outline" size="sm" onClick={() => setAetherProfilesOpen(true)}>
+            {t("Aether profiles")}{imported && <bdi className="ms-1 hidden max-w-36 truncate sm:block"> · {imported.name}</bdi>}
+          </Button>
           <button
             type="button"
             onClick={() => setPalette(true)}
@@ -447,7 +459,7 @@ export default function App() {
           >
             <Search className="size-[13px]" />
             <span>{t("Search settings")}</span>
-            <kbd className="rounded border bg-secondary px-1.5 py-0.5 text-[10px] font-semibold text-foreground">
+            <kbd className="hidden rounded border bg-secondary px-1.5 py-0.5 text-[10px] font-semibold text-foreground sm:inline">
               Ctrl K
             </kbd>
           </button>
@@ -466,7 +478,7 @@ export default function App() {
       </header>
 
       {update ? (
-        <div className="flex shrink-0 items-center gap-3 border-b border-primary/30 bg-primary/[0.08] px-[18px] py-2.5">
+        <div className="flex shrink-0 items-center gap-3 border-b border-primary/30 bg-primary/[0.08] px-4 py-2.5 lg:px-6">
           <ArrowUpCircle className="size-4 shrink-0 text-primary" />
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-semibold text-primary">
@@ -504,7 +516,7 @@ export default function App() {
       ) : null}
 
       {snapshot.blocking ? (
-        <div className="flex shrink-0 items-center gap-3 border-b border-warning/30 bg-warning/[0.09] px-[18px] py-2.5">
+        <div className="flex shrink-0 items-center gap-3 border-b border-warning/30 bg-warning/[0.09] px-4 py-2.5 lg:px-6">
           <ShieldAlert className="size-4 shrink-0 text-warning" />
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-semibold text-warning">{t("Traffic is blocked, not broken")}</div>
@@ -568,6 +580,8 @@ export default function App() {
         />
       </main>
 
+      <AetherProfiles open={aetherProfilesOpen} onClose={() => setAetherProfilesOpen(false)}
+        library={aetherLibrary} onChange={changeAetherLibrary} manual={profile} />
       <CommandPalette
         open={palette}
         onClose={() => setPalette(false)}
@@ -659,26 +673,28 @@ export default function App() {
  */
 function Credits({ engineVersion }: { engineVersion: string | null }) {
   return (
-    <footer className="flex h-[34px] shrink-0 items-center justify-between border-t bg-sidebar-foot px-[18px] text-[11.5px] text-muted-foreground">
+    <footer className="flex h-[34px] shrink-0 items-center justify-between gap-4 overflow-hidden border-t bg-sidebar-foot px-4 text-[11.5px] text-muted-foreground lg:px-6">
       <div className="flex min-w-0 items-center gap-2.5">
-        <img src={logo} alt="" className="size-3.5 rounded opacity-85" />
-        <span>
+        <img src={logo} alt="" className="size-3.5 shrink-0 rounded opacity-85" />
+        <span className="shrink-0 whitespace-nowrap">
           WhiteAesther <b className="font-semibold text-foreground/70">{appVersion}</b>
         </span>
-        <Rule />
-        <span className="truncate">
+        <Rule className="hidden md:inline" />
+        <span className="hidden truncate whitespace-nowrap md:inline">
           engine <span className="tabular font-mono">{engineVersion ?? "unavailable"}</span>
         </span>
         <Rule />
-        <span>AGPL-3.0</span>
+        <span className="shrink-0 whitespace-nowrap">AGPL-3.0</span>
         <Rule />
-        <span className="truncate font-mono">github.com/WhiteDNS/WhiteAesther</span>
+        <span title="github.com/WhiteDNS/WhiteAesther" className="min-w-0 truncate whitespace-nowrap font-mono">
+          github.com/WhiteDNS/WhiteAesther
+        </span>
       </div>
-      <span className="shrink-0">Built on the Aether engine</span>
+      <span className="hidden shrink-0 whitespace-nowrap lg:inline">Built on the Aether engine</span>
     </footer>
   );
 }
 
-function Rule() {
-  return <span className="text-border-strong">|</span>;
+function Rule({ className }: { className?: string }) {
+  return <span className={["shrink-0 text-border-strong", className].filter(Boolean).join(" ")}>|</span>;
 }

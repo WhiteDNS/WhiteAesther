@@ -290,7 +290,7 @@ export function Chain({ profile, onChange, connected, onToast }: ChainProps) {
               onChange({ ...profile, chain: { ...chain, manual: event.target.value } })
             }
           />
-          <div className="mt-3 flex items-center justify-between gap-4">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-4">
             <p className="text-[12px] text-muted-foreground">
               {t("Read when the chain starts, so they take effect once applied.")}
             </p>
@@ -424,8 +424,8 @@ function Sources({
           <p className="text-[13px] text-muted-foreground">{t("No subscriptions yet.")}</p>
         )}
 
-        <div className="flex items-end gap-2">
-          <div className="flex flex-1 flex-col gap-2">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="flex min-w-[200px] flex-1 flex-col gap-2">
             <Label className="text-[13.5px]">{t("Add a subscription")}</Label>
             <Input
               className="font-mono"
@@ -517,7 +517,7 @@ function Nodes({
 
   return (
     <Card>
-      <CardHeader className="flex-row items-start justify-between gap-4 pb-1 space-y-0">
+      <CardHeader className="flex-row flex-wrap items-start justify-between gap-4 pb-1 space-y-0">
         <div>
           <CardTitle className="text-[15px]">{t("Nodes")}</CardTitle>
           <CardDescription>
@@ -616,7 +616,7 @@ function Nodes({
                 const active = node.name === inUse;
                 const key = keyOf(node);
                 return (
-                  <div key={key} className="flex items-center gap-3 border-b py-2.5 last:border-b-0">
+                  <div key={key} className="flex flex-wrap items-center gap-3 border-b py-2.5 last:border-b-0 sm:flex-nowrap">
                     <span
                       className={[
                         "grid size-7 shrink-0 place-items-center rounded-md",

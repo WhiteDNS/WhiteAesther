@@ -13,6 +13,7 @@ export function profileForWinner(profile: ConnectionProfile, winner: RaceWinner)
     fragmentClientHello: profile.fragmentClientHello, helloShape: profile.helloShape,
     fragmentSize: profile.fragmentSize, fragmentDelay: profile.fragmentDelay,
     fragmentSni: profile.fragmentSni, ech: profile.ech, ipFamily: profile.ipFamily, scanMode: profile.scanMode,
+    masqueSni: profile.masqueSni,
   };
   return {
     ...profile,

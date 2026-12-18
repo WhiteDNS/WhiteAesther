@@ -11,6 +11,7 @@ mod latency;
 mod mim_identity;
 mod moat;
 mod psiphon;
+mod profile_subscription;
 mod race;
 mod recovery;
 mod route_memory;
@@ -455,6 +456,7 @@ pub fn run() {
             core_supervisor::core_logs,
             core_supervisor::save_profile,
             core_supervisor::load_profile,
+            profile_subscription::fetch_aether_subscription,
             core_supervisor::save_report,
             core_supervisor::set_system_proxy,
             core_supervisor::set_chain,

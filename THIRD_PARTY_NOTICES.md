@@ -77,8 +77,8 @@ interfaces, and no Psiphon code is linked into WhiteAesther.
 - The build shipped here: **built from source**, not downloaded. Psiphon publishes no console-client
   executable — its releases carry only `Psiphon-Android-Library.zip`, `Psiphon-Client-Library.zip`
   and `Psiphon-iOS-Library.zip` — so `scripts/stage-psiphon.mjs` compiles `./ConsoleClient` from the
-  pinned revision `v2.0.41` with `CGO_ENABLED=0 go build -trimpath`.
-- Corresponding source: <https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.41>
+  pinned revision `v2.0.44` with `CGO_ENABLED=0 go build -trimpath`.
+- Corresponding source: <https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.44>
 - Licence: GNU General Public License v3.0 — the full text is in
   `licenses/psiphon-tunnel-core-GPL-3.0.txt`, copied verbatim from that tag and installed alongside
   the binary

@@ -74,6 +74,28 @@
 
   * {
     @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--border-strong)) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+    background-color: hsl(var(--border-strong) / 0.85);
+  }
+
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: hsl(var(--muted-foreground) / 0.55);
   }
 
   body {
@@ -177,6 +199,92 @@
 
     .orb-sweep {
       animation-duration: 2.4s;
+    }
+
+    .scroll-reveal,
+    .scroll-reveal-children > *,
+    .scroll-progress-bar,
+    .scroll-header {
+      animation: none !important;
+    }
+
+    .scroll-reveal,
+    .scroll-reveal-children > * {
+      opacity: 1 !important;
+      transform: none !important;
+    }
+  }
+
+  /* Scroll-driven animations: progressive enhancement using Chromium/WebView2-native
+     scroll() and view() timelines with safe fallbacks for non-supporting engines. */
+  .scroll-progress-bar {
+    transform: scaleX(0);
+    opacity: 0;
+  }
+
+  .scroll-header {
+    background-color: hsl(var(--background) / 0.88);
+    backdrop-filter: blur(12px);
+    border-bottom-color: hsl(var(--border));
+  }
+
+  @supports (animation-timeline: scroll()) {
+    @keyframes scroll-progress-grow {
+      0% {
+        transform: scaleX(0);
+        opacity: 0;
+      }
+      2% {
+        opacity: 0.95;
+      }
+      100% {
+        transform: scaleX(1);
+        opacity: 0.95;
+      }
+    }
+
+    .scroll-progress-bar {
+      animation: scroll-progress-grow linear both;
+      animation-timeline: scroll(nearest block);
+    }
+
+    @keyframes scroll-header-stick {
+      from {
+        background-color: hsl(var(--background) / 0);
+        border-bottom-color: transparent;
+        box-shadow: none;
+      }
+      to {
+        background-color: hsl(var(--background) / 0.88);
+        border-bottom-color: hsl(var(--border));
+        box-shadow: 0 8px 24px -14px hsl(0 0% 0% / 0.55);
+      }
+    }
+
+    .scroll-header {
+      animation: scroll-header-stick linear both;
+      animation-timeline: scroll(nearest block);
+      animation-range: 0px 32px;
+    }
+  }
+
+  @supports (animation-timeline: view()) {
+    @keyframes scroll-card-reveal {
+      from {
+        opacity: 0.72;
+        transform: translateY(10px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    .scroll-reveal,
+    .scroll-reveal-children > * {
+      animation: scroll-card-reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 85%;
     }
   }
 }

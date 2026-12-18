@@ -223,6 +223,7 @@ export interface ConnectionProfile {
   name: string;
   protocol: "masque" | "wg" | "gool" | "mim" | "wom";
   masqueTransport: "h2" | "h3";
+  masqueOpener?: "auto" | "stun" | "quic-v2" | "off";
   scanMode: "turbo" | "balanced" | "thorough" | "stealth" | "verified" | "ironclad";
   ipFamily: "v4" | "v6" | "both";
   socksAddress: string;
@@ -236,8 +237,9 @@ export interface ConnectionProfile {
   fragmentDelay: string;
   helloShape: "" | "records" | "compact";
   fragmentSni: boolean;
-  recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> | null;
+  recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> & Partial<Pick<ConnectionProfile, "masqueSni">> | null;
   masqueSni: string | null;
+  masqueSniPool?: string;
   apiHost: string | null;
   apiSni: string | null;
   tls13Ciphers: string | null;
@@ -349,6 +351,7 @@ export interface CoreSnapshot {
   corePath: string | null;
   version: string | null;
   transport: "masque-h2" | "masque-h3" | "wireguard" | "warp-in-warp" | "masque-in-masque" | "wireguard-over-masque-h2" | "wireguard-over-masque-h3" | null;
+  postQuantum: boolean | null;
   endpoint: string | null;
   socksAddress: string;
   latencyMs: number | null;
@@ -461,6 +464,7 @@ export const IDLE_SNAPSHOT: CoreSnapshot = {
   corePath: null,
   version: null,
   transport: null,
+  postQuantum: null,
   endpoint: null,
   socksAddress: "127.0.0.1:1819",
   latencyMs: null,

@@ -44,7 +44,7 @@ export function ConnectOrb({ state, caption, disabled, onClick }: ConnectOrbProp
       onClick={onClick}
       disabled={disabled}
       aria-label={caption}
-      className="group relative grid size-[296px] place-items-center rounded-full transition-transform
+      className="group relative grid size-[212px] place-items-center rounded-full transition-transform lg:size-[296px]
         focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-4
         focus-visible:ring-offset-background enabled:active:scale-[0.97] disabled:cursor-not-allowed
         disabled:opacity-60"
@@ -131,10 +131,10 @@ export function ConnectOrb({ state, caption, disabled, onClick }: ConnectOrbProp
         <circle cx="120" cy="120" r="75" fill="url(#orb-core)" stroke={colour} strokeOpacity="0.34" />
       </svg>
 
-      <span className="relative flex size-[186px] flex-col items-center justify-center gap-2.5 rounded-full">
-        <Icon className="size-11" strokeWidth={1.5} style={{ color: colour }} />
+      <span className="relative flex size-[62.5%] flex-col items-center justify-center gap-2.5 rounded-full">
+        <Icon className="size-9 lg:size-11" strokeWidth={1.5} style={{ color: colour }} />
         <span
-          className="text-[10.5px] font-bold uppercase tracking-[0.13em]"
+          className="text-[10px] font-bold uppercase tracking-[0.13em] lg:text-[10.5px]"
           style={{ color: state === "idle" ? "hsl(var(--muted-foreground))" : colour }}
         >
           {caption}

@@ -79,10 +79,11 @@ function normalizeIpv6(host: string): string | null {
   const expand = (part: string) => (part ? part.split(":") : []);
   const head = expand(doubled[0]);
   const tail = doubled.length === 2 ? expand(doubled[1]) : [];
+  if (doubled.length === 2 && head.length + tail.length > 7) return null;
   const groups = doubled.length === 2
     ? [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail]
     : head;
-  if (groups.length !== 8 || (doubled.length === 2 && head.length + tail.length > 7)) return null;
+  if (groups.length !== 8) return null;
 
   const values: number[] = [];
   for (const group of groups) {
