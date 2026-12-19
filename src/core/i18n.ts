@@ -650,6 +650,42 @@ const FA: Record<string, string> = {
   "Nothing matches": "چیزی پیدا نشد",
 };
 
+Object.assign(FA, {
+  "Close": "بستن",
+  "Psiphon exit country": "کشور خروجی سایفون",
+  "Cancel": "لغو",
+  "Aether profiles": "پروفایل‌های اتر",
+  "HTTPS subscription or aether:// link": "لینک اشتراک HTTPS یا لینک aether://",
+  "Import profiles": "واردکردن پروفایل‌ها",
+  "Importing…": "در حال واردکردن…",
+  "Replace subscription": "جایگزینی اشتراک",
+  "Refresh subscription": "به‌روزرسانی اشتراک",
+  "Restore hidden profiles": "بازگرداندن پروفایل‌های پنهان",
+  "Use manual settings": "استفاده از تنظیمات دستی",
+  "Share profile link": "اشتراک‌گذاری لینک پروفایل",
+  "Profile link copied": "لینک پروفایل کپی شد",
+  "Copy the profile link below": "لینک پروفایل را از کادر زیر کپی کنید",
+  "Choose an Aether profile to share": "یک پروفایل اتر برای اشتراک‌گذاری انتخاب کنید",
+  "Selected profile": "پروفایل انتخاب‌شده",
+  "Profiles read": "پروفایل خوانده‌شده",
+  "Skipped": "ردشده",
+  "Invalid Aether subscription or link": "خواندن لینک یا اشتراک اتر ممکن نبود",
+  "WhiteAesther uses its own TLS fingerprint.": "وایت‌اتر از اثرانگشت TLS خودش استفاده می‌کند.",
+  "Any country": "هر کشور",
+  "Profile actions": "گزینه‌های پروفایل",
+  "Copy and edit": "کپی و ویرایش",
+  "Edit profile": "ویرایش پروفایل",
+  "Hide profile": "پنهان‌کردن پروفایل",
+  "Delete profile": "حذف پروفایل",
+  "Profile name": "نام پروفایل",
+  "Endpoint (IP:port)": "آدرس و پورت",
+  "Save profile": "ذخیرهٔ پروفایل",
+  "Check the profile fields": "فیلدهای پروفایل را بررسی کنید",
+  "The profile list is full": "فهرست پروفایل‌ها پر است",
+  "Subscription": "اشتراک",
+  "(copy)": "(کپی)",
+});
+
 const DICTIONARIES: Record<Language, Record<string, string>> = { en: {}, fa: FA };
 
 /**
