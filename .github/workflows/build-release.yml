@@ -346,6 +346,9 @@ jobs:
       - name: Stage the Tor carrier
         run: pnpm stage:tor
 
+      - name: Stage the FilterNet diagnostics sidecar
+        run: pnpm stage:filternet
+
       - name: Test the Tauri backend
         run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
 
