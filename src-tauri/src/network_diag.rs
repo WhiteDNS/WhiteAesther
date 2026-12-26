@@ -263,10 +263,12 @@ fn locate_binary(app: &AppHandle) -> Result<PathBuf, String> {
 fn locate_regions_dir(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(resources) = app.path().resource_dir() {
+        candidates.push(resources.join("filternet-regions"));
         candidates.push(resources.join("filternet"));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
+            candidates.push(parent.join("filternet-regions"));
             candidates.push(parent.join("filternet"));
         }
     }
