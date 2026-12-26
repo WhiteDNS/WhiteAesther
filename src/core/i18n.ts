@@ -684,6 +684,36 @@ Object.assign(FA, {
   "The profile list is full": "فهرست پروفایل‌ها پر است",
   "Subscription": "اشتراک",
   "(copy)": "(کپی)",
+  "Network diagnosis": "تشخیص شبکه",
+  "Run offline FilterNet probes to detect censorship tactics, DNS tampering, and QUIC blocks.":
+    "اجرای تست‌های آفلاین FilterNet برای تشخیص روش فیلترینگ، دستکاری DNS و مسدودسازی QUIC.",
+  "Region": "منطقه",
+  "Iran": "ایران",
+  "Global": "جهانی",
+  "Quick scan": "اسکن سریع",
+  "Skips slow cloud and speed tests.": "تست‌های کند ابری و سرعت را رد می‌کند.",
+  "Redact IP addresses in HTML": "حذف آدرس‌های IP در گزارش HTML",
+  "Replaces your local and source IP addresses before rendering the offline report.":
+    "پیش از ساخت گزارش آفلاین، آدرس‌های IP محلی و مبدا را جایگزین می‌کند.",
+  "Disconnect before running network diagnosis.": "پیش از اجرای تشخیص شبکه، اتصال را قطع کنید.",
+  "Run diagnosis": "شروع تشخیص",
+  "Cancel diagnosis": "لغو تشخیص",
+  "Clear": "پاک‌کردن",
+  "Apply recommended settings": "اعمال تنظیمات پیشنهادی",
+  "Save HTML report": "ذخیره گزارش HTML",
+  "Include network diagnosis": "افزودن نتیجه تشخیص شبکه",
+  "Appends the latest redacted FilterNet summary to this text report.":
+    "خلاصهٔ آخرین نتیجه تشخیص FilterNet را به این گزارش متنی اضافه می‌کند.",
+  "QUIC blocked": "QUIC مسدود است",
+  "SNI reset": "ریست SNI",
+  "Anti-fragment trap": "تله ضد فرگمنت",
+  "DNS poisoned": "دستکاری DNS",
+  "HTTPS RR stripped": "حذف رکورد HTTPS",
+  "Recommended ECH DNS": "DNS پیشنهادی برای ECH",
+  "Recommended settings applied.": "تنظیمات پیشنهادی اعمال شد.",
+  "Diagnosis applied": "تنظیمات اعمال شد",
+  "HTML report saved": "گزارش HTML ذخیره شد",
+  "Diagnosis failed": "تشخیص شبکه ناموفق بود",
 });
 
 const DICTIONARIES: Record<Language, Record<string, string>> = { en: {}, fa: FA };

@@ -90,6 +90,7 @@ export const SETTINGS: SettingEntry[] = [
   { label: "Send web traffic to Gateway", section: "identity", where: "Identity", keywords: "gateway policy filtering organisation" },
   { label: "Back up your identity", section: "identity", where: "Identity", keywords: "backup save restore import export reinstall device registration file" },
 
+  { label: "Network diagnosis", section: "diagnostics", where: "Diagnostics", keywords: "filternet isp diagnosis quic sni reset dns poison html report" },
   { label: "Core executable", section: "diagnostics", where: "Diagnostics", keywords: "aether path binary engine location" },
   { label: "Log detail", section: "diagnostics", where: "Diagnostics", keywords: "log level verbose trace debug info warn error" },
   { label: "Profile name", section: "diagnostics", where: "Diagnostics", keywords: "name profile label" },

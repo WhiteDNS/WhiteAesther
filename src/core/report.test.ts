@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_PROFILE, IDLE_SNAPSHOT, type CoreLogEvent } from "../types.ts";
-import { REPORT_EVENT_LIMIT, buildReport, redactAddresses, reportFilename } from "./report.ts";
+import { REPORT_EVENT_LIMIT, buildReport, htmlReportFilename, redactAddresses, reportFilename } from "./report.ts";
 
 function event(message: string, timestamp = 0): CoreLogEvent {
   return { timestamp, stream: "stdout", level: "info", message };
@@ -152,4 +152,18 @@ test("TLS lookup and registration overrides are presence-only in diagnostics", (
   const text = report({ profile: { ...DEFAULT_PROFILE, ech: "manual-private-list", echDomain: "private-keys.example", echResolver: "https://private-resolver.example/dns-query", enrollAddress: "private-registration.example:443", tlsCiphers: "private-cipher-input", tlsGroups: "private-group-input" } });
   for (const value of ["manual-private-list", "private-keys.example", "private-resolver.example", "private-registration.example", "private-cipher-input", "private-group-input"]) assert.ok(!text.includes(value));
   assert.ok(text.includes("echResolver=true") && text.includes("enrollAddress=true"));
+});
+
+test("network diagnosis summary is included only when opted in and html filename is valid", () => {
+  const summary = "verdict=ANTI_FRAG_TRAP score=65 dns=1.1.1.1";
+  const without = report({ networkDiagSummary: summary });
+  assert.ok(!without.includes("[network-diagnosis]"));
+  const withDiag = report({
+    networkDiagSummary: summary,
+    options: { includeSystem: false, includeSettings: false, includeEvents: false, includeNetworkDiag: true, redact: true },
+  });
+  assert.ok(withDiag.includes("[network-diagnosis]"));
+  assert.ok(withDiag.includes("ANTI_FRAG_TRAP"));
+  assert.ok(!withDiag.includes("1.1.1.1"));
+  assert.match(htmlReportFilename(new Date(2026, 11, 26, 1, 2, 3)), /^whiteaesther-diagnosis-20261226-010203\.html$/);
 });
