@@ -56,6 +56,7 @@ fn discover_with<F, C>(
     limit: usize,
     budget: Duration,
     remembered: Vec<ScanCandidate>,
+    pre_flight: Option<&crate::network_diag::NetworkPreFlightHint>,
     mut probe: F,
     can_continue: C,
 ) -> Result<ScanOutcome, String>
@@ -64,9 +65,11 @@ where
     C: Fn() -> bool,
 {
     let started = Instant::now();
+    let handoff = p.tls.handoff_startup_floor();
+    let required_checks = if handoff.is_zero() { 2 } else { 1 };
     let mut candidates = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut recipes = recovery::recipes(p, None, None)
+    let mut recipes = recovery::recipes(p, None, None, pre_flight)
         .into_iter()
         .filter(|r| r.protocol == "masque")
         .collect::<Vec<_>>();
@@ -74,6 +77,9 @@ where
     deep_h3.protocol = "masque".into();
     deep_h3.masque_transport = "h3".into();
     deep_h3.scan_mode = "balanced".into();
+    if p.tls.masque_handshake_via.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+        deep_h3.ip_family = "v4".into();
+    }
     if !recipes.contains(&deep_h3) {
         recipes.push(deep_h3);
     }
@@ -93,7 +99,7 @@ where
         if started.elapsed() >= budget
             || candidates
                 .iter()
-                .filter(|c: &&ScanCandidate| c.successful_checks == 2)
+                .filter(|c: &&ScanCandidate| c.successful_checks >= required_checks)
                 .count()
                 >= target
         {
@@ -110,11 +116,10 @@ where
             match probe(
                 &profile,
                 ProbeAction::Scan,
-                left.min(Duration::from_secs(if recipe.scan_mode == "balanced" {
-                    60
-                } else {
-                    18
-                })),
+                left.min(
+                    Duration::from_secs(if recipe.scan_mode == "balanced" { 60 } else { 18 })
+                        .max(handoff),
+                ),
             ) {
                 Ok(hits) => hits,
                 Err(error) => {
@@ -134,7 +139,7 @@ where
             profile.endpoint_mode = "custom-only".into();
             profile.scan_mode = "ironclad".into();
             let mut samples = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..required_checks {
                 if !can_continue() {
                     return Err("endpoint discovery cancelled or network changed".into());
                 }
@@ -147,7 +152,7 @@ where
                     ProbeAction::Confirm,
                     budget
                         .saturating_sub(started.elapsed())
-                        .min(Duration::from_secs(25)),
+                        .min(Duration::from_secs(25).max(handoff)),
                 ) {
                     Ok(result) => {
                         if let Some(c) = result.first() {
@@ -294,12 +299,16 @@ fn scan_blocking(
         "turbo" => 60,
         "thorough" => 360,
         _ => 210,
-    });
+    }).max(p.tls.handoff_startup_floor() * 2);
+    let pre_flight = network
+        .as_deref()
+        .and_then(|net| crate::network_diag::load_cached_preflight(app, net));
     let outcome = discover_with(
         p,
         limit,
         budget,
         hints,
+        pre_flight.as_ref(),
         |profile, action, budget| {
             let extra = match action {
                 ProbeAction::Scan => vec![
@@ -376,6 +385,12 @@ fn run_report(
         extra,
         &p.masque_transport,
     );
+    crate::psiphon::configure_handshake_helper(
+        app,
+        &mut command,
+        &config_dir,
+        p.tls.masque_handshake_via.as_deref(),
+    )?;
     command.args(["--scan-budget-ms", &budget.as_millis().to_string()]);
     let mut child = command
         .spawn()
@@ -576,6 +591,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(210),
             vec![],
+            None,
             |p, _, _| {
                 if p.hello_shape == "records" {
                     Ok(vec![ScanCandidate {
@@ -605,6 +621,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(210),
             vec![],
+            None,
             |_, action, _| {
                 if action == ProbeAction::Scan {
                     Ok(vec![ScanCandidate {
@@ -628,6 +645,7 @@ mod discovery_tests {
             1,
             Duration::from_millis(100),
             vec![],
+            None,
             |_, action, _| {
                 assert!(
                     action == ProbeAction::Scan,
@@ -656,6 +674,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(10),
             vec![],
+            None,
             |_, _, _| panic!("cancelled"),
             || false
         )
@@ -666,6 +685,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(10),
             vec![],
+            None,
             |_, _, _| {
                 calls += 1;
                 Err("HTTP 429 Retry-After 3600".into())

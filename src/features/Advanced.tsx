@@ -1,34 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useT } from "@/core/useT";
+import { useLanguage, useT } from "@/core/useT";
 import {
   Activity, Cloud, FileText, Globe, Link2, Route as RouteIcon, Scale, ShieldCheck, Wifi, type LucideIcon,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { buildCoreCommand } from "@/core/command";
 import { endpointError, normalizeEndpoint } from "@/core/endpoint";
-import { REPORT_EVENT_LIMIT, buildReport, reportFilename } from "@/core/report";
+import { REPORT_EVENT_LIMIT, buildReport, htmlReportFilename, reportFilename } from "@/core/report";
 import {
   type LanStatus,
+  type NetworkDiagState,
+  cancelNetworkDiag,
   carriersAvailable,
   checkRules,
+  clearNetworkDiag,
   fetchBridges,
   isDesktopRuntime,
   getCoreStatus,
   hasGlobalIpv6,
   lanShareStatus,
+  pollNetworkDiag,
   probeCarrier,
   psiphonStatus,
   backupIdentity,
   raceCarriers,
   restoreIdentity,
+  saveHtmlReport,
   saveReport,
   setLanShare,
   setPsiphonRegion,
   startCore,
+  startNetworkDiag,
   stopCore,
 } from "@/core/api";
 import { skippedByFullTunnel } from "@/core/doh";
@@ -1470,6 +1478,41 @@ function AetherTlsSettings({ profile, onChange }: Pick<AdvancedProps, "profile" 
           </div>
           <div className="grid grid-cols-1 gap-4 pt-4 sm:grid-cols-2">
             <TextField label="MASQUE server name" mono value={profile.masqueSni ?? ""} onChange={(value) => set({ masqueSni: value || null })} help="Empty uses the core default." />
+            <div className="sm:col-span-2">
+              <RulesField
+                label="Automatic MASQUE SNI list"
+                value={profile.masqueSniPool ?? ""}
+                onChange={(masqueSniPool) => set({ masqueSniPool })}
+                help="Enter up to 64 domains, one per line or separated by commas or spaces. Used during automatic connection when MASQUE server name is empty."
+              />
+            </div>
+            <label className="flex flex-col gap-1.5 text-sm">
+              {t("MASQUE HTTP/3 opener")}
+              <select
+                className="rounded-md border border-input bg-background px-3 py-2"
+                value={profile.masqueOpener ?? "auto"}
+                onChange={(event) => {
+                  const opener = event.currentTarget.value;
+                  if (opener === "auto" || opener === "stun" || opener === "quic-v2" || opener === "off") {
+                    set({ masqueOpener: opener === "auto" ? null : opener });
+                  }
+                }}
+              >
+                <option value="auto">{t("Automatic")}</option>
+                <option value="stun">{t("STUN")}</option>
+                <option value="quic-v2">{t("QUIC v2")}</option>
+                <option value="off">{t("Off")}</option>
+              </select>
+            </label>
+            <TextField
+              label="WireGuard over MASQUE NAT64 relay" mono value={profile.masqueNat64 ?? ""}
+              onChange={(value) => set({ masqueNat64: value || null })}
+              help="Leave empty to disable. Enter auto, country codes (NL, GB, FI, US), or comma-separated IPv6 /96 prefixes."
+            />
+            <TextField label="HTTP/3 handshake helper" mono value={profile.masqueHandshakeVia ?? ""}
+              onChange={(value) => set({ masqueHandshakeVia: value || null })}
+              help="Enter a SOCKS5 or HTTP proxy URL, or a Psiphon country code. The tunnel moves to your connection after setup. Use HTTP/3 and allow IPv4."
+            />
             <TextField label="WARP API host" mono value={profile.apiHost ?? ""} onChange={(value) => set({ apiHost: value || null })} help="Empty uses the core default." />
             <TextField label="WARP API server name" mono value={profile.apiSni ?? ""} onChange={(value) => set({ apiSni: value || null })} help="Empty uses the core default." />
             <TextField label="TLS 1.3 cipher suites" mono value={profile.tls13Ciphers ?? ""} onChange={(value) => set({ tls13Ciphers: value || null })} help="Empty uses the core default." />
@@ -1986,11 +2029,54 @@ function ZeroTrust({ profile, onChange }: AdvancedProps) {
 
 function Diagnostics({ snapshot, profile, onChange, probe, logs, runtime, appVersion, onToast }: AdvancedProps) {
   const t = useT();
+  const language = useLanguage();
   const set = (patch: Partial<ConnectionProfile>) => onChange({ ...profile, ...patch });
   const [includeSystem, setIncludeSystem] = useState(true);
   const [includeSettings, setIncludeSettings] = useState(true);
   const [includeEvents, setIncludeEvents] = useState(true);
+  const [includeNetworkDiag, setIncludeNetworkDiag] = useState(true);
   const [redact, setRedact] = useState(true);
+  const [diagRegion, setDiagRegion] = useState<"auto" | "ir" | "global">("auto");
+  const [diagQuick, setDiagQuick] = useState(false);
+  const [diagRedact, setDiagRedact] = useState(true);
+  const [diag, setDiag] = useState<NetworkDiagState>({
+    status: "idle",
+    percent: 0,
+    stage: "",
+    label: "",
+    error: null,
+    summary: null,
+    recommendations: [],
+    preFlight: null,
+    htmlReport: null,
+    runId: 0,
+  });
+
+  const connected = snapshot.state === "connected" || snapshot.state === "connecting" || snapshot.state === "scanning" || snapshot.state === "starting" || snapshot.state === "reconnecting";
+
+  useEffect(() => {
+    if (!isDesktopRuntime()) return;
+    let disposed = false;
+    const poll = () => {
+      void pollNetworkDiag()
+        .then((next) => { if (!disposed) setDiag(next); })
+        .catch(() => {});
+    };
+    poll();
+    if (diag.status !== "running") return () => { disposed = true; };
+    const timer = window.setInterval(poll, 500);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [diag.status]);
+
+  const networkDiagSummary = useMemo(() => {
+    const s = diag.summary;
+    if (!s) return null;
+    return [
+      `verdict=${s.verdict} score=${s.healthScore} severity=${s.censorshipSeverity}`,
+      `quicBlocked=${s.quicBlocked} sniReset=${s.sniResetConfirmed} antiFragTrap=${s.antiFragTrap} dnsPoisoned=${s.dnsPoisoned} httpsRrStripped=${s.httpsRrStripped}`,
+      `bestEvasion=${s.bestEvasionMethod} recommendedDns=${s.recommendedDns}`,
+    ].join("\n");
+  }, [diag.summary]);
 
   const report = useMemo(
     () =>
@@ -2002,13 +2088,170 @@ function Diagnostics({ snapshot, profile, onChange, probe, logs, runtime, appVer
         snapshot,
         profile,
         logs,
-        options: { includeSystem, includeSettings, includeEvents, redact },
+        networkDiagSummary,
+        options: { includeSystem, includeSettings, includeEvents, includeNetworkDiag, redact },
       }),
-    [appVersion, probe.version, runtime, snapshot, profile, logs, includeSystem, includeSettings, includeEvents, redact],
+    [appVersion, probe.version, probe.available, runtime, snapshot, profile, logs, networkDiagSummary, includeSystem, includeSettings, includeEvents, includeNetworkDiag, redact],
   );
+
+  const applyRecommendations = () => {
+    const patch: Partial<ConnectionProfile> = {};
+    for (const rec of diag.recommendations) {
+      if (rec.action === "masqueTransport" && (rec.value === "h2" || rec.value === "h3")) {
+        patch.masqueTransport = rec.value;
+      } else if (rec.action === "fragmentPreset" && rec.value === "header-split") {
+        patch.fragmentClientHello = true;
+        patch.helloShape = "";
+        patch.fragmentSize = "2-5";
+        patch.fragmentDelay = "10-14";
+        patch.fragmentSni = true;
+      } else if (rec.action === "fragmentPreset" && rec.value === "records") {
+        patch.fragmentClientHello = true;
+        patch.helloShape = "records";
+      } else if (rec.action === "echResolver" && rec.value) {
+        patch.echResolver = rec.value;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      set(patch);
+      onToast(t("Diagnosis applied"), t("Recommended settings applied."));
+    }
+  };
 
   return (
     <>
+      <Card>
+        <CardHeader className="pb-1">
+          <CardTitle className="text-[15px]">{t("Network diagnosis")}</CardTitle>
+          <CardDescription>{t("Run offline FilterNet probes to detect censorship tactics, DNS tampering, and QUIC blocks.")}</CardDescription>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3 pt-0">
+          <Row first title="Region">
+            <Seg
+              value={diagRegion}
+              onChange={(next) => setDiagRegion(next)}
+              options={[["auto", "auto"], ["ir", "Iran"], ["global", "Global"]]}
+            />
+          </Row>
+          <Row title="Quick scan" help="Skips slow cloud and speed tests.">
+            <Switch checked={diagQuick} onCheckedChange={setDiagQuick} />
+          </Row>
+          <Row title="Redact IP addresses in HTML" help="Replaces your local and source IP addresses before rendering the offline report.">
+            <Switch checked={diagRedact} onCheckedChange={setDiagRedact} />
+          </Row>
+
+          {diag.status === "running" ? (
+            <div className="flex flex-col gap-2 py-2">
+              <Progress value={diag.percent} />
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span dir="auto">{diag.label || diag.stage}</span>
+                <span className="tabular font-mono">{diag.percent}%</span>
+              </div>
+            </div>
+          ) : null}
+
+          {diag.status === "error" && diag.error ? (
+            <p dir="auto" className="text-[13px] text-destructive">{diag.error}</p>
+          ) : null}
+
+          {diag.summary ? (
+            <div className="flex flex-col gap-2.5 rounded-md border bg-muted/30 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span dir="auto" className="text-sm font-semibold">
+                  {language === "fa" ? (diag.summary.headlineFa || diag.summary.verdict) : (diag.summary.headlineEn || diag.summary.verdict)}
+                </span>
+                <Badge variant="outline" className="font-mono text-xs">{diag.summary.healthScore}/100 · {diag.summary.censorshipSeverity}</Badge>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {diag.summary.quicBlocked ? <Badge variant="destructive">{t("QUIC blocked")}</Badge> : null}
+                {diag.summary.sniResetConfirmed ? <Badge variant="destructive">{t("SNI reset")}</Badge> : null}
+                {diag.summary.antiFragTrap ? <Badge variant="destructive">{t("Anti-fragment trap")}</Badge> : null}
+                {diag.summary.dnsPoisoned ? <Badge variant="destructive">{t("DNS poisoned")}</Badge> : null}
+                {diag.summary.httpsRrStripped ? <Badge variant="outline">{t("HTTPS RR stripped")}</Badge> : null}
+              </div>
+              {diag.summary.recommendedDns ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("Recommended ECH DNS")}: <span dir="ltr" className="font-mono">{diag.summary.recommendedDns}</span>
+                </p>
+              ) : null}
+              {diag.recommendations.length > 0 ? (
+                <ul className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  {diag.recommendations.map((rec) => (
+                    <li key={rec.key} dir="auto">• <strong className="text-foreground">{rec.title}</strong> — {rec.detail}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {connected ? (
+              <span className="me-auto text-xs text-muted-foreground">{t("Disconnect before running network diagnosis.")}</span>
+            ) : null}
+            {diag.status === "done" || diag.status === "error" || diag.status === "cancelled" ? (
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    await clearNetworkDiag();
+                    setDiag({
+                      status: "idle", percent: 0, stage: "", label: "", error: null,
+                      summary: null, recommendations: [], preFlight: null, htmlReport: null, runId: 0,
+                    });
+                  } catch (error) {
+                    onToast(t("Diagnosis failed"), error instanceof Error ? error.message : String(error), true);
+                  }
+                }}
+              >
+                {t("Clear")}
+              </Button>
+            ) : null}
+            {diag.recommendations.length > 0 ? (
+              <Button variant="outline" onClick={applyRecommendations}>
+                {t("Apply recommended settings")}
+              </Button>
+            ) : null}
+            {diag.htmlReport ? (
+              <Button
+                variant="outline"
+                onClick={async () => {
+                  try {
+                    const saved = await saveHtmlReport(diag.htmlReport ?? "", htmlReportFilename());
+                    onToast(t("HTML report saved"), saved);
+                  } catch (error) {
+                    onToast("Save failed", error instanceof Error ? error.message : String(error), true);
+                  }
+                }}
+              >
+                {t("Save HTML report")}
+              </Button>
+            ) : null}
+            {diag.status === "running" ? (
+              <Button
+                variant="destructive"
+                onClick={() => { void cancelNetworkDiag(); }}
+              >
+                {t("Cancel diagnosis")}
+              </Button>
+            ) : (
+              <Button
+                disabled={connected || !isDesktopRuntime()}
+                onClick={async () => {
+                  try {
+                    const runId = await startNetworkDiag(diagRegion, diagQuick, diagRedact, language);
+                    setDiag((current) => ({ ...current, status: "running", percent: 2, stage: "starting", label: "", error: null, runId }));
+                  } catch (error) {
+                    onToast(t("Diagnosis failed"), error instanceof Error ? error.message : String(error), true);
+                  }
+                }}
+              >
+                {t("Run diagnosis")}
+              </Button>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader className="pb-1"><CardTitle className="text-[15px]">{t("Core and profile")}</CardTitle></CardHeader>
         <CardContent className="flex flex-col gap-4 pt-2">
@@ -2050,6 +2293,9 @@ function Diagnostics({ snapshot, profile, onChange, probe, logs, runtime, appVer
           </Row>
           <Row title="Connection settings" help="No Zero Trust credentials and no pinned address — only whether one is set.">
             <Switch checked={includeSettings} onCheckedChange={setIncludeSettings} />
+          </Row>
+          <Row title="Include network diagnosis" help="Appends the latest redacted FilterNet summary to this text report.">
+            <Switch checked={includeNetworkDiag && Boolean(networkDiagSummary)} disabled={!networkDiagSummary} onCheckedChange={setIncludeNetworkDiag} />
           </Row>
           <Row title={`${t("Recent events (up to")} ${REPORT_EVENT_LIMIT})`} help="What the core and the supervisor did.">
             <Switch checked={includeEvents} onCheckedChange={setIncludeEvents} />

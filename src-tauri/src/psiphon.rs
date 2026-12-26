@@ -199,10 +199,18 @@ struct Notice {
     data: serde_json::Value,
 }
 
+#[derive(Debug, Default)]
+struct RunProgress {
+    requested_region: String,
+    connecting_attempts: u64,
+    completed_iterations: u64,
+}
+
 struct Inner {
     child: Mutex<Option<Child>>,
     snapshot: Mutex<PsiphonSnapshot>,
     notices: Mutex<VecDeque<String>>,
+    progress: Mutex<RunProgress>,
     /// Bumped by every start and stop, so a reader or watcher belonging to a
     /// superseded run does nothing rather than writing over the current one.
     generation: AtomicU64,
@@ -226,6 +234,7 @@ impl Psiphon {
                 child: Mutex::new(None),
                 snapshot: Mutex::new(PsiphonSnapshot::default()),
                 notices: Mutex::new(VecDeque::with_capacity(MAX_NOTICES)),
+                progress: Mutex::new(RunProgress::default()),
                 generation: AtomicU64::new(0),
             }),
         }
@@ -336,6 +345,16 @@ impl Psiphon {
         self.start_with_budget(app, settings, None, budget)
     }
 
+    pub fn start_for_search_via(
+        &self,
+        app: &AppHandle,
+        settings: &PsiphonSettings,
+        upstream: Option<SocketAddr>,
+        budget: Duration,
+    ) -> Result<SocketAddr, String> {
+        self.start_with_budget(app, settings, upstream, budget)
+    }
+
     fn start_with_budget(&self, app: &AppHandle, settings: &PsiphonSettings, upstream: Option<SocketAddr>, budget: Duration) -> Result<SocketAddr, String> {
         settings.validate()?;
         self.stop();
@@ -360,6 +379,11 @@ impl Psiphon {
             .map_err(|error| format!("cannot write the Psiphon config: {error}"))?;
 
         {
+            *lock(&inner.progress) = RunProgress {
+                requested_region: settings.egress_region.trim().to_string(),
+                connecting_attempts: 0,
+                completed_iterations: 0,
+            };
             let mut snapshot = lock(&inner.snapshot);
             // The regions carry over, as they do across a stop: emptied here,
             // every reconnect and every change of exit country left the picker
@@ -427,6 +451,12 @@ impl Psiphon {
             });
         }
 
+        let startup_msg = match settings.egress_region.trim() {
+            "" => "Psiphon is starting (best available country)".to_string(),
+            region => format!("Psiphon is starting (exit country: {region})"),
+        };
+        app.state::<CoreSupervisor>().record("psiphon", "info", startup_msg);
+
         match self.wait_for_tunnel(generation, budget) {
             Ok(address) => {
                 app.state::<CoreSupervisor>().record(
@@ -437,6 +467,9 @@ impl Psiphon {
                 Ok(address)
             }
             Err(error) => {
+                if inner.generation.load(Ordering::SeqCst) != generation {
+                    return Err(error);
+                }
                 // Never leave a half-started carrier behind: the chain would be
                 // pointed at a listener with no tunnel under it.
                 self.stop();
@@ -559,13 +592,19 @@ fn spawn_notice_reader(
 /// test that reimplements the logic it is checking passes while production
 /// drifts away from it.
 fn apply_notice(app: &AppHandle, inner: &Arc<Inner>, notice: &Notice) {
-    let (reportable, regions) = {
+    let (reportable, regions, status_update) = {
+        let mut progress = lock(&inner.progress);
         let mut snapshot = lock(&inner.snapshot);
-        let reportable = apply_notice_to_snapshot(&mut snapshot, notice);
+        let reportable = apply_notice_with_progress(&mut snapshot, &mut progress, notice);
         let regions = (notice.notice_type == "AvailableEgressRegions"
             && !snapshot.available_regions.is_empty())
         .then(|| snapshot.available_regions.clone());
-        (reportable, regions)
+        let status_update = (notice.notice_type == "Info"
+            && snapshot.state == "connecting"
+            && snapshot.status_message.as_deref().is_some_and(|m| m.starts_with("No reachable servers in ")))
+        .then(|| snapshot.status_message.clone())
+        .flatten();
+        (reportable, regions, status_update)
     };
     // Kept so the next launch can offer them before Psiphon has run. Best
     // effort: losing this file costs only the bundled list's answer instead.
@@ -574,18 +613,83 @@ fn apply_notice(app: &AppHandle, inner: &Arc<Inner>, notice: &Notice) {
             let _ = std::fs::write(path, bytes);
         }
     }
-    if let Some(message) = reportable {
+    if let Some(status) = status_update {
+        app.state::<CoreSupervisor>().set_connecting_status(status);
+    }
+    if let Some((level, message)) = reportable {
         app.state::<CoreSupervisor>()
-            .record("psiphon", "warn", message);
+            .record("psiphon", level, message);
     }
 }
 
-/// Applies one notice to the snapshot, returning anything the user should see.
-fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> Option<String> {
+/// Applies one notice to the snapshot, returning `(level, message)` for the user log.
+#[cfg(test)]
+fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> Option<(&'static str, String)> {
+    let mut progress = RunProgress::default();
+    apply_notice_with_progress(snapshot, &mut progress, notice)
+}
+
+fn apply_notice_with_progress(
+    snapshot: &mut PsiphonSnapshot,
+    progress: &mut RunProgress,
+    notice: &Notice,
+) -> Option<(&'static str, String)> {
     match notice.notice_type.as_str() {
         "ListeningSocksProxyPort" => {
             if let Some(port) = notice.data.get("port").and_then(|v| v.as_u64()) {
                 snapshot.socks_port = u16::try_from(port).ok();
+            }
+        }
+        "CandidateServers" => {
+            let region = notice
+                .data
+                .get("region")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let count = notice.data.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !region.is_empty() && count <= 30 {
+                return Some((
+                    "warn",
+                    format!(
+                        "Psiphon found only {count} servers for {region}; if connecting stalls, \
+                         switch exit country to Best available"
+                    ),
+                ));
+            }
+        }
+        "ConnectingServer" => {
+            progress.connecting_attempts += 1;
+        }
+        "Info" => {
+            if notice.data.get("message").and_then(|v| v.as_str())
+                == Some("completed server entry iteration")
+            {
+                progress.completed_iterations += 1;
+                if !progress.requested_region.is_empty() && progress.connecting_attempts == 0 {
+                    if progress.completed_iterations == 1 {
+                        snapshot.status_message = Some(format!(
+                            "No reachable servers in {} — try Best available",
+                            progress.requested_region
+                        ));
+                        return Some((
+                            "warn",
+                            format!(
+                                "Psiphon found no dialable servers for {}; switch Exit country \
+                                 to Best available",
+                                progress.requested_region
+                            ),
+                        ));
+                    } else if progress.completed_iterations >= 6 {
+                        snapshot.state = "error".into();
+                        snapshot.status_message = None;
+                        snapshot.last_error = Some(format!(
+                            "Psiphon has no reachable servers in {} right now (0 dialable servers). \
+                             Switch Exit country to Best available in Advanced → Way out and try again.",
+                            progress.requested_region
+                        ));
+                    }
+                }
             }
         }
         "Tunnels" => {
@@ -605,6 +709,7 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
                 // handles into an outage we caused.
                 snapshot.state = "connecting".into();
                 snapshot.status_message = Some("Reconnecting".into());
+                return Some(("warn", "Psiphon tunnel dropped; reconnecting".into()));
             }
         }
         "AvailableEgressRegions" => {
@@ -620,6 +725,9 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
                 .get("serverRegion")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
+            if let Some(region) = snapshot.exit_region.as_deref() {
+                return Some(("info", format!("Psiphon connected via {region}")));
+            }
         }
         // Psiphon gave up. It says so before it exits, and the reason is worth
         // far more than the exit itself: measured on a fresh data directory,
@@ -644,7 +752,7 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
                 .data
                 .get("message")
                 .and_then(|v| v.as_str())
-                .map(str::to_string);
+                .map(|msg| ("warn", msg.to_string()));
         }
         _ => {}
     }
@@ -710,6 +818,47 @@ fn render_config(
         config["UpstreamProxyURL"] = serde_json::json!(format!("socks5://{address}"));
     }
     config.to_string()
+}
+
+pub(crate) fn configure_handshake_helper(
+    app: &AppHandle,
+    command: &mut std::process::Command,
+    config_dir: &Path,
+    helper: Option<&str>,
+) -> Result<(), String> {
+    if helper.map(str::trim).is_some_and(|value| {
+        value.len() == 2 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+    }) {
+        command
+            .env("AETHER_PSIPHON_BIN", locate(app)?)
+            .env("AETHER_PSIPHON_SERVER_ENTRIES", locate_server_list(app)?)
+            .env("AETHER_PSIPHON_SPONSOR_ID", SPONSOR_ID)
+            .env("AETHER_PSIPHON_CONFIG", write_handoff_config(config_dir)?);
+    }
+    Ok(())
+}
+
+fn handoff_client_config() -> serde_json::Value {
+    // The bundled Psiphon uses its own protocol names and the desktop's signed bootstrap list.
+    serde_json::json!({
+        "LimitTunnelProtocols": [],
+        "DisableRemoteServerListFetcher": true,
+        "ServerEntrySignaturePublicKey": SERVER_ENTRY_SIGNATURE_PUBLIC_KEY.trim(),
+    })
+}
+
+fn write_handoff_config(directory: &Path) -> Result<PathBuf, String> {
+    static CONFIG: Mutex<()> = Mutex::new(());
+    let _guard = lock(&CONFIG);
+    let path = directory.join("psiphon-handoff.json");
+    let config = handoff_client_config().to_string();
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(config.as_str()) {
+        let partial = path.with_extension("part");
+        std::fs::write(&partial, config)
+            .and_then(|()| std::fs::rename(&partial, &path))
+            .map_err(|error| format!("cannot save the Psiphon handshake settings: {error}"))?;
+    }
+    Ok(path)
 }
 
 fn locate(app: &AppHandle) -> Result<PathBuf, String> {
@@ -825,8 +974,35 @@ mod tests {
     }
 
     /// Feeds one notice through the same function production uses.
-    fn apply(snapshot: &mut PsiphonSnapshot, json: &str) -> Option<String> {
+    fn apply(snapshot: &mut PsiphonSnapshot, json: &str) -> Option<(&'static str, String)> {
         apply_notice_to_snapshot(snapshot, &notice(json))
+    }
+
+    #[test]
+    fn low_capacity_region_warns_user_to_try_best_available() {
+        let mut snapshot = PsiphonSnapshot::default();
+        let (level, msg) = apply(
+            &mut snapshot,
+            r#"{"noticeType":"CandidateServers","data":{"count":9,"region":"IT"}}"#,
+        )
+        .expect("low capacity warning");
+        assert_eq!(level, "warn");
+        assert!(msg.contains("9 servers for IT"), "{msg}");
+        assert!(msg.contains("Best available"), "{msg}");
+        assert!(
+            apply(&mut snapshot, r#"{"noticeType":"CandidateServers","data":{"count":430,"region":""}}"#).is_none()
+        );
+    }
+
+    #[test]
+    fn regional_handoff_uses_the_bundled_psiphon_protocols_and_signed_entries() {
+        let config = handoff_client_config();
+        assert_eq!(config["LimitTunnelProtocols"], serde_json::json!([]));
+        assert_eq!(config["DisableRemoteServerListFetcher"], true);
+        assert_eq!(
+            config["ServerEntrySignaturePublicKey"],
+            SERVER_ENTRY_SIGNATURE_PUBLIC_KEY.trim()
+        );
     }
 
     #[test]
@@ -860,10 +1036,11 @@ mod tests {
         // handles into an outage we caused.
         let mut snapshot = PsiphonSnapshot::default();
         apply(&mut snapshot, r#"{"noticeType":"Tunnels","data":{"count":1}}"#);
-        apply(&mut snapshot, r#"{"noticeType":"Tunnels","data":{"count":0}}"#);
+        let dropped = apply(&mut snapshot, r#"{"noticeType":"Tunnels","data":{"count":0}}"#);
         assert_eq!(snapshot.state, "connecting");
         assert_eq!(snapshot.status_message.as_deref(), Some("Reconnecting"));
         assert!(snapshot.last_error.is_none(), "a reconnect is not an error");
+        assert_eq!(dropped.map(|(level, _)| level), Some("warn"));
     }
 
     #[test]
@@ -998,6 +1175,80 @@ mod tests {
         // Treating it as a parse failure that ends the loop would take out the
         // only channel this carrier has for reporting anything.
         assert!(serde_json::from_str::<Notice>("panic: runtime error").is_err());
+    }
+
+    #[test]
+    fn pinned_region_with_25_candidates_warns() {
+        let mut snapshot = PsiphonSnapshot::default();
+        let (level, msg) = apply(
+            &mut snapshot,
+            r#"{"noticeType":"CandidateServers","data":{"count":25,"region":"IT"}}"#,
+        )
+        .expect("count=25 should warn");
+        assert_eq!(level, "warn");
+        assert!(msg.contains("25 servers for IT"), "{msg}");
+        assert!(msg.contains("Best available"), "{msg}");
+    }
+
+    #[test]
+    fn pinned_region_with_zero_dials_fails_fast_after_six_iterations() {
+        let mut snapshot = PsiphonSnapshot::default();
+        let mut progress = RunProgress {
+            requested_region: "IT".into(),
+            connecting_attempts: 0,
+            completed_iterations: 0,
+        };
+        let iter = notice(r#"{"noticeType":"Info","data":{"message":"completed server entry iteration"}}"#);
+
+        let first = apply_notice_with_progress(&mut snapshot, &mut progress, &iter)
+            .expect("first zero-dial iteration should warn");
+        assert_eq!(first.0, "warn");
+        assert!(first.1.contains("Best available"), "{}", first.1);
+        assert!(
+            snapshot.status_message.as_deref().is_some_and(|m| m.contains("IT")),
+            "{:?}",
+            snapshot.status_message
+        );
+        assert_ne!(snapshot.state, "error");
+
+        for _ in 0..4 {
+            apply_notice_with_progress(&mut snapshot, &mut progress, &iter);
+            assert_ne!(snapshot.state, "error");
+        }
+
+        apply_notice_with_progress(&mut snapshot, &mut progress, &iter);
+        assert_eq!(snapshot.state, "error");
+        assert!(snapshot.status_message.is_none());
+        let err = snapshot.last_error.expect("fast-fail error message");
+        assert!(err.contains("IT"), "{err}");
+        assert!(err.contains("Best available"), "{err}");
+    }
+
+    #[test]
+    fn best_available_or_dialing_region_never_fails_early() {
+        let iter = notice(r#"{"noticeType":"Info","data":{"message":"completed server entry iteration"}}"#);
+
+        let mut best_snapshot = PsiphonSnapshot::default();
+        let mut best_progress = RunProgress::default();
+        for _ in 0..6 {
+            apply_notice_with_progress(&mut best_snapshot, &mut best_progress, &iter);
+        }
+        assert_ne!(best_snapshot.state, "error");
+        assert!(best_snapshot.last_error.is_none());
+
+        let mut dialing_snapshot = PsiphonSnapshot::default();
+        let mut dialing_progress = RunProgress {
+            requested_region: "IT".into(),
+            connecting_attempts: 0,
+            completed_iterations: 0,
+        };
+        let dialing = notice(r#"{"noticeType":"ConnectingServer","data":{"region":"IT"}}"#);
+        apply_notice_with_progress(&mut dialing_snapshot, &mut dialing_progress, &dialing);
+        for _ in 0..6 {
+            apply_notice_with_progress(&mut dialing_snapshot, &mut dialing_progress, &iter);
+        }
+        assert_ne!(dialing_snapshot.state, "error");
+        assert!(dialing_snapshot.last_error.is_none());
     }
 }
 

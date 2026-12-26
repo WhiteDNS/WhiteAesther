@@ -175,13 +175,17 @@ export async function hasGlobalIpv6(): Promise<boolean> {
 
 export type EngineRecipe = Pick<ConnectionProfile,
   "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"
->;
+> & Partial<Pick<ConnectionProfile, "masqueSni" | "noize" | "disableGrease" | "echResolver">>;
 
 export interface RaceWinner {
   recipe?: EngineRecipe | null;
   tor?: ConnectionProfile["tor"] | null;
   /** The carrier that proved itself, named as the profile names it. */
   carrier: CarrierKind;
+  /** Optional second hop carrier when a mixed two-hop chain won. */
+  secondCarrier?: CarrierKind | null;
+  /** True when direct Exit Chain fallback won without an outer carrier. */
+  directExitChain?: boolean;
   /** Which MASQUE framing won, when the winner was the engine on one. */
   masqueTransport: "h2" | "h3" | null;
   /** The protocol the winning lane ran, when it differs from the profile's. */
@@ -630,4 +634,88 @@ export async function checkRules(text: string): Promise<{ count: number; invalid
 export async function matchRule(destination: string, block: string, direct: string): Promise<RuleMatch> {
   requireDesktop();
   return invoke("rule_match", { destination, block, direct });
+}
+
+// ------------------------------------------------------------ FilterNet diag
+
+export interface NetworkPreFlightHint {
+  quicBlocked: boolean;
+  sniResetConfirmed: boolean;
+  antiFragTrap: boolean;
+  tlsIntercepted: boolean;
+  dnsPoisoned: boolean;
+  httpsRrStripped: boolean;
+  workingEvasions: string[];
+  bestEvasionMethod: string;
+  bestEchDns: string;
+  ispVerdict: string;
+  elapsedMs: number;
+}
+
+export interface DiagSummary {
+  verdict: string;
+  healthScore: number;
+  censorshipSeverity: string;
+  headlineEn: string;
+  headlineFa: string;
+  findingsEn: string[];
+  findingsFa: string[];
+  bestEvasionMethod: string;
+  recommendedDns: string;
+  quicBlocked: boolean;
+  sniResetConfirmed: boolean;
+  antiFragTrap: boolean;
+  dnsPoisoned: boolean;
+  httpsRrStripped: boolean;
+}
+
+export interface DiagRecommendation {
+  key: string;
+  title: string;
+  detail: string;
+  action: string;
+  value: string;
+}
+
+export interface NetworkDiagState {
+  status: "idle" | "running" | "done" | "cancelled" | "error";
+  percent: number;
+  stage: string;
+  label: string;
+  error: string | null;
+  summary: DiagSummary | null;
+  recommendations: DiagRecommendation[];
+  preFlight: NetworkPreFlightHint | null;
+  htmlReport: string | null;
+  runId: number;
+}
+
+export async function startNetworkDiag(
+  region: "auto" | "ir" | "global",
+  quick: boolean,
+  redactIps: boolean,
+  lang: "en" | "fa",
+): Promise<number> {
+  requireDesktop();
+  return invoke("start_network_diag", { region, quick, redactIps, lang });
+}
+
+export async function pollNetworkDiag(): Promise<NetworkDiagState> {
+  requireDesktop();
+  return invoke("poll_network_diag");
+}
+
+export async function cancelNetworkDiag(): Promise<boolean> {
+  requireDesktop();
+  return invoke("cancel_network_diag");
+}
+
+export async function clearNetworkDiag(): Promise<void> {
+  requireDesktop();
+  return invoke("clear_network_diag");
+}
+
+export async function saveHtmlReport(contents: string, filename: string): Promise<string> {
+  requireDesktop();
+  return invoke("save_html_report", { contents, filename });
 }

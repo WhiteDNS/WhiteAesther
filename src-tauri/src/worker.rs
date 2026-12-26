@@ -867,8 +867,27 @@ impl Worker {
         }
     }
 
+    pub fn has_ready_deployment(&self, app: &AppHandle, selection: &WorkerSelection) -> bool {
+        find_deployment(app, &selection.deployment)
+            .is_ok_and(|deployment| deployment.ready)
+    }
+
+    /// Starts Xray for `selection` with a caller-supplied timeout for Automatic racing.
+    pub fn start_for_search(
+        &self,
+        app: &AppHandle,
+        selection: &WorkerSelection,
+        budget: Duration,
+    ) -> Result<SocketAddr, String> {
+        self.start_with_budget(app, selection, budget.min(START_TIMEOUT))
+    }
+
     /// Starts Xray for `selection` and returns once traffic has crossed it.
     pub fn start(&self, app: &AppHandle, selection: &WorkerSelection) -> Result<SocketAddr, String> {
+        self.start_with_budget(app, selection, START_TIMEOUT)
+    }
+
+    fn start_with_budget(&self, app: &AppHandle, selection: &WorkerSelection, budget: Duration) -> Result<SocketAddr, String> {
         self.stop(app);
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let deployment = find_deployment(app, &selection.deployment)?;
@@ -880,7 +899,7 @@ impl Worker {
             deployment: Some(deployment.key()),
             ..WorkerSnapshot::default()
         };
-        match self.launch(app, &deployment, generation) {
+        match self.launch(app, &deployment, generation, budget) {
             Ok(address) => {
                 let mut snapshot = lock(&self.inner.snapshot);
                 snapshot.state = "connected".into();
@@ -894,6 +913,9 @@ impl Worker {
                 Ok(address)
             }
             Err(error) => {
+                if self.inner.generation.load(Ordering::SeqCst) != generation {
+                    return Err(deployment.redact(&error));
+                }
                 let error = deployment.redact(&error);
                 self.stop(app);
                 let mut snapshot = lock(&self.inner.snapshot);
@@ -904,7 +926,7 @@ impl Worker {
         }
     }
 
-    fn launch(&self, app: &AppHandle, deployment: &WorkerDeployment, generation: u64) -> Result<SocketAddr, String> {
+    fn launch(&self, app: &AppHandle, deployment: &WorkerDeployment, generation: u64, budget: Duration) -> Result<SocketAddr, String> {
         let binary = verified_engine(app)?;
         let port = free_port()?;
         let browser = deployment.options.mode == WorkerMode::Browser;
@@ -963,7 +985,7 @@ impl Worker {
             *guard = Some(child);
         }
 
-        let deadline = Instant::now() + START_TIMEOUT;
+        let deadline = Instant::now() + budget;
         let running = || self.inner.generation.load(Ordering::SeqCst) == generation && self.is_alive();
         while !listening(if browser { dialer_port } else { port }) {
             if !running() {

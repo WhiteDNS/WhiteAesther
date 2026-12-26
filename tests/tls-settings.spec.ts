@@ -74,6 +74,20 @@ const fields = [
   ['ECH key domain', 'cloudflare-ech.com', 'echDomain'],
 ];
 
+test('the automatic MASQUE SNI list saves 64 lines separately from the manual SNI', async ({ page }) => {
+  const list = Array.from({ length: 64 }, (_, index) => 'sni' + (index + 1) + '.example').join('\n');
+  const field = page.getByLabel('Automatic MASQUE SNI list', { exact: true });
+  const manual = page.getByLabel('MASQUE server name', { exact: true });
+  await manual.fill('manual.example');
+  await field.fill(list);
+  await page.getByRole('button', { name: 'Save profile', exact: true }).click();
+  await expect(page.getByText('Profile saved', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: 'Routes & transports', exact: true }).click();
+  await expect(manual).toHaveValue('manual.example');
+  await expect(field).toHaveValue(list);
+});
+
 test('a cancelled automatic search never starts a late connection', async ({ page }) => {
   await page.evaluate(defaults => localStorage.setItem('test-stored-profile', JSON.stringify({ ...defaults, autoRoute: true })), DEFAULT_PROFILE);
   await page.reload();

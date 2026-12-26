@@ -25,7 +25,8 @@ concurrency:
 env:
   # The fork adds the reporting modes the endpoint scanner needs. Pinned to a
   # commit rather than a branch so a release is reproducible.
-  AETHER_REVISION: a605c02cde5715d775748f8c0c2de3b716efe064
+  AETHER_REVISION: 88393a60b4976f334446ce59f125fa7426fa4ec7
+  AETHER_PLATFORM_REVISION: a605c02cde5715d775748f8c0c2de3b716efe064
   # BoringSSL's C++ runtime must not depend on a developer's installed VC DLLs.
   # Target-specific: ignored by the macOS/Linux jobs; also applies to Tauri.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -189,12 +190,19 @@ jobs:
       - name: Check out the pinned Aether core
         uses: actions/checkout@v7
         with:
-          repository: WhiteDNS/WhiteAestherMobile
+          repository: CluvexStudio/Aether
           ref: ${{ env.AETHER_REVISION }}
           path: aether-source
 
+      - name: Fetch the pinned BoringSSL compatibility overlay
+        uses: actions/checkout@v7
+        with:
+          repository: WhiteDNS/WhiteAestherMobile
+          ref: ${{ env.AETHER_PLATFORM_REVISION }}
+          path: aether-platform
+
       - name: Apply and verify the desktop core patches
-        run: node scripts/prepare-core.mjs --checkout aether-source --destination aether-core
+        run: node scripts/prepare-core.mjs --checkout aether-source --overlay-checkout aether-platform --destination aether-core
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -307,7 +315,7 @@ jobs:
       - name: Install Go for the Psiphon carrier
         uses: actions/setup-go@v6
         with:
-          # 1.26, not newer: psiphon-tunnel-core v2.0.41's TLS fork panics under
+          # 1.26, not newer: the Psiphon core's TLS fork panics under
           # Go 1.27 ("ConnectionState ... struct field count mismatch: 18 vs 17").
           go-version: "1.26"
           # Keyed on the pinned revision rather than a lockfile: the checkout is
@@ -338,10 +346,20 @@ jobs:
       - name: Stage the Tor carrier
         run: pnpm stage:tor
 
+      - name: Stage the FilterNet diagnostics sidecar
+        run: pnpm stage:filternet
+
       - name: Test the Tauri backend
         run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
 
+      - name: Disable Spotlight indexing before DMG creation
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          sudo mdutil -a -i off || true
+
       - name: Build the desktop package
+        shell: bash
         env:
           # Not what fixed the AppImage build -- that was libevent, installed
           # above -- but kept on its own merits. linuxdeploy strips every ELF it
@@ -355,7 +373,32 @@ jobs:
         # --verbose because linuxdeploy failed silently once and cost a round
         # trip. The line that mattered was one ERROR in four hundred lines of
         # deployment chatter, and it named the missing library exactly.
-        run: pnpm tauri build --verbose --bundles "${{ matrix.bundles }}"
+        # On macos-15-intel, hdiutil occasionally hits "Resource busy" while
+        # locking a freshly signed .app bundle. Retry DMG creation in place so
+        # a transient lock never discards a 50-minute Intel build.
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_OS}" != "macOS" ]]; then
+            pnpm tauri build --verbose --bundles "${{ matrix.bundles }}"
+            exit 0
+          fi
+          log="$(mktemp)"
+          for attempt in 1 2 3 4; do
+            if pnpm tauri build --verbose --bundles "${{ matrix.bundles }}" 2>&1 | tee "$log"; then
+              rm -f "$log"
+              exit 0
+            fi
+            if [[ "$attempt" -eq 4 ]] || ! grep -Fq "Resource busy" "$log"; then
+              rm -f "$log"
+              exit 1
+            fi
+            echo "hdiutil reported Resource busy (attempt ${attempt}/4); cleaning stale mounts/DMGs and retrying in 10s..."
+            for vol in /Volumes/WhiteAesther*; do
+              [[ -d "$vol" ]] && hdiutil detach -force "$vol" || true
+            done
+            rm -f src-tauri/target/release/bundle/macos/rw.*.dmg
+            sleep 10
+          done
 
       - name: Package Windows portable ZIP
         if: runner.os == 'Windows'
@@ -566,10 +609,24 @@ jobs:
             else
               flags+=(--generate-notes)
             fi
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              target_args=(--verify-tag)
+            else
+              target_args=(--target "${GITHUB_SHA}")
+            fi
             gh release create "$tag" release-assets/* \
-              --target "${GITHUB_SHA}" \
+              "${target_args[@]}" \
               --title "WhiteAesther $tag" \
               ${flags[@]+"${flags[@]}"}
           fi
           echo "Released $tag from ${GITHUB_SHA}"
           gh release view "$tag" --json url --jq .url
+
+      - name: Save packaged release bundle on publish failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: whiteaesther-release-bundle
+          path: release-assets/
+          if-no-files-found: ignore
+          retention-days: 7

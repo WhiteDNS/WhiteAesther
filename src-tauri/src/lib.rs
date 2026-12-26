@@ -10,7 +10,9 @@ mod lan_share;
 mod latency;
 mod mim_identity;
 mod moat;
+mod network_diag;
 mod psiphon;
+mod profile_subscription;
 mod race;
 mod recovery;
 mod route_memory;
@@ -336,6 +338,7 @@ pub fn run() {
         .manage(psiphon::Psiphon::new())
         .manage(tor::Tor::new())
         .manage(worker::Worker::new())
+        .manage(network_diag::NetworkDiagManager::new())
         .manage(lan_share::LanDoor::default())
         .setup(|app| {
             // A previous run that was killed rather than closed may have left
@@ -455,7 +458,13 @@ pub fn run() {
             core_supervisor::core_logs,
             core_supervisor::save_profile,
             core_supervisor::load_profile,
+            profile_subscription::fetch_aether_subscription,
             core_supervisor::save_report,
+            network_diag::start_network_diag,
+            network_diag::poll_network_diag,
+            network_diag::cancel_network_diag,
+            network_diag::clear_network_diag,
+            network_diag::save_html_report,
             core_supervisor::set_system_proxy,
             core_supervisor::set_chain,
             core_supervisor::set_full_tunnel,
@@ -522,6 +531,7 @@ pub fn run() {
                 // there is still a process to withdraw it.
                 tauri::RunEvent::ExitRequested { .. } => remove_tray(app),
                 tauri::RunEvent::Exit => {
+                    app.state::<network_diag::NetworkDiagManager>().stop();
                     app.state::<CoreSupervisor>().shutdown(app);
                     remove_tray(app);
                 }

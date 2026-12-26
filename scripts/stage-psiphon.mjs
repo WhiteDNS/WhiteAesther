@@ -29,7 +29,7 @@ const option = (name) => {
 };
 
 /** Pinned to a tag, not a branch. Bump deliberately. */
-const REVISION = "v2.0.41";
+const REVISION = "v2.0.44";
 const REPOSITORY = "https://github.com/Psiphon-Labs/psiphon-tunnel-core.git";
 
 /**
@@ -69,13 +69,14 @@ if (!goTarget) {
 const extension = target.includes("windows") ? ".exe" : "";
 const binariesDir = join(appRoot, "src-tauri", "binaries");
 const destination = join(binariesDir, `psiphon-tunnel-core-${target}${extension}`);
+const revisionMarker = destination + ".revision";
 const serverListDestination = join(binariesDir, "psiphon_server_entries.txt");
 await mkdir(binariesDir, { recursive: true });
 
 // The checkout lives beside the app rather than inside it: it is large, it is
 // not ours, and it is regenerable -- the same three reasons the Aether fork sits
 // where it does.
-const checkout = option("--source") ?? process.env.PSIPHON_SOURCE ?? join(appRoot, "..", "psiphon-tunnel-core");
+const checkout = option("--source") ?? process.env.PSIPHON_SOURCE ?? join(appRoot, "..", "psiphon-tunnel-core-" + REVISION);
 
 if (await isBuilt(destination)) {
   console.log(`Psiphon ${REVISION} already staged for ${target}`);
@@ -102,6 +103,7 @@ if (await isBuilt(destination)) {
   await rm(destination, { force: true });
   await rename(scratch, destination);
   if (!target.includes("windows")) await chmod(destination, 0o755);
+  await writeFile(revisionMarker, REVISION);
 }
 
 await stageServerList();
@@ -135,14 +137,11 @@ console.log(`  ${serverListDestination}`);
 async function verifyServerList() {
   const keyPath =
     option("--signature-key") ?? join(appRoot, "src-tauri", "src", "psiphon_server_entry_signature_key.txt");
-  // Verified once per list-and-key pair. Those two are what can change -- a
-  // new list, or a rotated key -- and neither changes between two ordinary
-  // builds, so checking every time would only make Go a requirement of every
-  // `desktop:dev` for nothing. CI stages from nothing, so it always checks.
+  // Verify once per list, key and verifier version.
   const key = (await readFile(keyPath, "utf8")).trim();
-  const pair = `${await sha256(serverListDestination)} ${createHash("sha256").update(key).digest("hex")}`;
+  const verification = `${REVISION} ${await sha256(serverListDestination)} ${createHash("sha256").update(key).digest("hex")}`;
   const marker = `${serverListDestination}.verified`;
-  if ((await readFile(marker, "utf8").catch(() => "")).trim() === pair) {
+  if ((await readFile(marker, "utf8").catch(() => "")).trim() === verification) {
     console.log("  server list already verified against this signature key");
     return;
   }
@@ -164,7 +163,7 @@ async function verifyServerList() {
       env,
     });
     console.log(`  ${out.trim()}`);
-    await writeFile(marker, pair);
+    await writeFile(marker, verification);
   } catch (error) {
     throw new Error(
       `The Psiphon server list does not verify against the signature key the app ships with.
@@ -235,7 +234,8 @@ async function ensureCheckout(path) {
 
 async function isBuilt(path) {
   try {
-    return (await stat(path)).size > 1_000_000;
+    return (await stat(path)).size > 1_000_000 &&
+      (await readFile(revisionMarker, "utf8")).trim() === REVISION;
   } catch {
     return false;
   }

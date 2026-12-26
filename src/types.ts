@@ -236,8 +236,12 @@ export interface ConnectionProfile {
   fragmentDelay: string;
   helloShape: "" | "records" | "compact";
   fragmentSni: boolean;
-  recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> | null;
+  recoveryBase?: Pick<ConnectionProfile, "protocol" | "masqueTransport" | "fragmentClientHello" | "helloShape" | "fragmentSize" | "fragmentDelay" | "fragmentSni" | "ech" | "ipFamily" | "scanMode"> & Partial<Pick<ConnectionProfile, "masqueSni">> | null;
   masqueSni: string | null;
+  masqueSniPool?: string;
+  masqueOpener?: "auto" | "stun" | "quic-v2" | "off" | null;
+  masqueNat64?: string | null;
+  masqueHandshakeVia?: string | null;
   apiHost: string | null;
   apiSni: string | null;
   tls13Ciphers: string | null;
@@ -320,6 +324,7 @@ export interface ConnectionProfile {
    * way out, not the thing that tries one.
    */
   autoRoute: boolean;
+  directExitChain?: boolean;
   /**
    * Which way out of the network to use.
    *
@@ -348,7 +353,7 @@ export interface CoreSnapshot {
   pid: number | null;
   corePath: string | null;
   version: string | null;
-  transport: "masque-h2" | "masque-h3" | "wireguard" | "warp-in-warp" | "masque-in-masque" | "wireguard-over-masque-h2" | "wireguard-over-masque-h3" | null;
+  transport: "masque-h2" | "masque-h3" | "wireguard" | "warp-in-warp" | "masque-in-masque" | "wireguard-over-masque-h2" | "wireguard-over-masque-h3" | "exit-chain" | null;
   postQuantum: boolean | null;
   endpoint: string | null;
   socksAddress: string;

@@ -4,6 +4,7 @@ export interface ReportOptions {
   includeSystem: boolean;
   includeSettings: boolean;
   includeEvents: boolean;
+  includeNetworkDiag?: boolean;
   redact: boolean;
 }
 
@@ -26,6 +27,7 @@ export interface ReportInput {
   snapshot: CoreSnapshot;
   profile: ConnectionProfile;
   logs: CoreLogEvent[];
+  networkDiagSummary?: string | null;
   options: ReportOptions;
 }
 
@@ -70,6 +72,13 @@ export function reportFilename(now: Date = new Date()): string {
   return `whiteaesther-${stamp}.txt`;
 }
 
+export function htmlReportFilename(now: Date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`
+    + `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `whiteaesther-diagnosis-${stamp}.html`;
+}
+
 /**
  * Composes the report the user reviews before saving it.
  *
@@ -98,6 +107,10 @@ export function buildReport(input: ReportInput): string {
   // Redacted along with everything else: the line is address-free by
   // construction, but the profile name is free text the user chose.
   if (options.includeSettings) body.push(settingsLine(profile));
+
+  if (options.includeNetworkDiag && input.networkDiagSummary?.trim()) {
+    body.push("", "[network-diagnosis]", input.networkDiagSummary.trim());
+  }
 
   if (options.includeEvents) {
     body.push("");

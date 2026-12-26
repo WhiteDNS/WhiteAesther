@@ -77,8 +77,8 @@ interfaces, and no Psiphon code is linked into WhiteAesther.
 - The build shipped here: **built from source**, not downloaded. Psiphon publishes no console-client
   executable — its releases carry only `Psiphon-Android-Library.zip`, `Psiphon-Client-Library.zip`
   and `Psiphon-iOS-Library.zip` — so `scripts/stage-psiphon.mjs` compiles `./ConsoleClient` from the
-  pinned revision `v2.0.41` with `CGO_ENABLED=0 go build -trimpath`.
-- Corresponding source: <https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.41>
+  pinned revision `v2.0.44` with `CGO_ENABLED=0 go build -trimpath`.
+- Corresponding source: <https://github.com/Psiphon-Labs/psiphon-tunnel-core/tree/v2.0.44>
 - Licence: GNU General Public License v3.0 — the full text is in
   `licenses/psiphon-tunnel-core-GPL-3.0.txt`, copied verbatim from that tag and installed alongside
   the binary
@@ -166,6 +166,16 @@ rots between releases, and this one can only go stale when the bundle does.
 
 Tor publishes no expert bundle for `windows-aarch64` or `linux-aarch64`. Builds for those targets
 ship without the Tor carrier, and the application offers only the carriers it actually has.
+
+## FilterNet
+
+The offline network censorship diagnostics and pre-flight fingerprinting sidecar. WhiteAesther ships
+the `filternet` executable inside its installers and runs it with remote region fetches disabled so
+all probes rely strictly on bundled regional JSON definitions (`src-tauri/assets/filternet/`).
+
+- Upstream: <https://github.com/v7lthronyx1/filternet> — version `2.5.1` (`0b0054c`)
+- Licence: MIT License — the full text is in `licenses/filternet-MIT.txt`
+- Copyright: Aiden Azad / V7lthronyx
 
 ## Iran routing lists
 

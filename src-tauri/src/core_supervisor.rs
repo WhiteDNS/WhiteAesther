@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 const MAX_LOGS: usize = 1_000;
 /// A permanently refused identity would otherwise retry forever, which reads on
 /// screen as an endless "connecting" and keeps the network busy for nothing.
-const MAX_ATTEMPTS: u32 = 12;
+const MAX_ATTEMPTS: u32 = 18;
 /// 3s, 6s, 12s, 24s, 48s, then a minute between attempts.
 const BASE_RETRY_SECS: u64 = 3;
 const MAX_RETRY_SECS: u64 = 60;
@@ -183,6 +183,9 @@ pub struct CoreProfile {
     /// someone who went and chose one meant by choosing it.
     #[serde(default = "yes")]
     pub auto_route: bool,
+    /// Run the user's configured Exit Chain directly with no outer carrier.
+    #[serde(default)]
+    pub direct_exit_chain: bool,
     /// The second hop, and where its nodes come from.
     pub chain: ChainSettings,
     /// How the Psiphon carrier should run. Ignored unless `carrier` selects it.
@@ -249,6 +252,7 @@ impl Default for CoreProfile {
             keepalive_secs: 25,
             auto_reconnect: true,
             auto_route: true,
+            direct_exit_chain: false,
             chain: ChainSettings::default(),
             psiphon: crate::psiphon::PsiphonSettings::default(),
             tor: crate::tor::TorSettings::default(),
@@ -599,11 +603,25 @@ enum ProxyRoute {
     Chain(SocketAddr),
 }
 
+#[derive(Debug, Clone, Default)]
+struct AetherHopState {
+    pid: u32,
+    socks_address: String,
+    transport: Option<String>,
+    endpoint: Option<String>,
+    connected: bool,
+    last_error: Option<String>,
+}
+
 struct SupervisorInner {
     child: Mutex<Option<Child>>,
     snapshot: Mutex<CoreSnapshot>,
     logs: Mutex<VecDeque<CoreLogEvent>>,
     session: Mutex<Option<Session>>,
+    /// Private state of an Aether process running as a hop inside a chain, so
+    /// its ephemeral listener and startup status never overwrite the public
+    /// `snapshot` before the rest of the chain and mihomo are up.
+    aether_hop: Mutex<Option<AetherHopState>>,
     /// The chain that is up, built hop by hop as each starts carrying.
     ///
     /// Held here rather than derived from the snapshot, because the snapshot
@@ -658,6 +676,7 @@ impl CoreSupervisor {
                 snapshot: Mutex::new(CoreSnapshot::default()),
                 logs: Mutex::new(VecDeque::with_capacity(MAX_LOGS)),
                 session: Mutex::new(None),
+                aether_hop: Mutex::new(None),
                 chain: Mutex::new(None),
                 generation: AtomicU64::new(0),
                 proxy_route: Mutex::new(None),
@@ -801,6 +820,14 @@ impl CoreSupervisor {
         push_log(&self.inner, stream, level, message);
     }
 
+    pub fn set_connecting_status(&self, message: String) {
+        let mut snapshot = lock(&self.inner.snapshot);
+        if snapshot.state == "connecting" {
+            snapshot.status_message = Some(message);
+            mark_snapshot_dirty(&self.inner);
+        }
+    }
+
     /// Refuses when a connection is live: a scan competes with it for the same
     /// gateways and would report worse numbers than the network really offers.
     pub fn require_idle(&self, message: &str) -> Result<(), String> {
@@ -855,6 +882,7 @@ impl CoreSupervisor {
 
     pub fn shutdown(&self, app: &AppHandle) {
         self.cancel_scan();
+        app.state::<crate::network_diag::NetworkDiagManager>().stop();
         let _ = stop_inner(&self.inner, app);
     }
 }
@@ -983,10 +1011,33 @@ fn start_core_blocking(
     // is no gateway to hunt, no transport to alternate, and nothing to read out
     // of log prose. The session above is still claimed first, so a stop and a
     // second connect behave the same way whichever carrier is running.
+    if profile.direct_exit_chain && profile.chain.enabled {
+        return match start_direct_exit_chain_blocking(app, inner, &profile, generation) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                if !inner.is_current(generation) {
+                    return Ok(lock(&inner.snapshot).clone());
+                }
+                *lock(&inner.session) = None;
+                app.state::<Chain>().stop();
+                let mut snapshot = lock(&inner.snapshot);
+                snapshot.state = "error".into();
+                snapshot.pid = None;
+                snapshot.status_message = None;
+                snapshot.last_error = Some(error.clone());
+                mark_snapshot_dirty(inner);
+                Err(error)
+            }
+        };
+    }
+
     if !profile.carriers.is_lone_aether() {
         return match start_carrier_blocking(app, inner, &profile, generation) {
             Ok(snapshot) => Ok(snapshot),
             Err(error) => {
+                if !inner.is_current(generation) {
+                    return Ok(lock(&inner.snapshot).clone());
+                }
                 *lock(&inner.session) = None;
                 // Every hop, not just the two that are separate programs: a
                 // chain that got as far as bringing Aether up has a child to
@@ -1013,6 +1064,67 @@ fn start_core_blocking(
     }
 }
 
+fn start_direct_exit_chain_blocking(
+    app: &AppHandle,
+    inner: &Arc<SupervisorInner>,
+    profile: &CoreProfile,
+    generation: u64,
+) -> Result<CoreSnapshot, String> {
+    {
+        let mut snapshot = lock(&inner.snapshot);
+        *snapshot = CoreSnapshot {
+            state: "connecting".into(),
+            transport: Some("exit-chain".into()),
+            status_message: Some("Starting direct Exit Chain".into()),
+            started_at: Some(now_millis()),
+            ..CoreSnapshot::default()
+        };
+        mark_snapshot_dirty(inner);
+    }
+    supervisor_log(inner, "info", "starting direct Exit Chain without an outer carrier".into());
+    let mut settings = profile.chain.clone();
+    settings.through_tunnel = false;
+    let tun = tun_is_possible(inner, profile.full_tunnel);
+    let address = app.state::<Chain>().start(
+        app,
+        &ChainRequest {
+            carriers: None,
+            settings: &settings,
+            listen: listen_port(&profile.socks_address),
+            bypass_iran_sites: profile.bypass_iran_sites,
+            tun,
+            resolvers: profile.dns.clone(),
+            routes: chain_routes(app, profile),
+        },
+    )?;
+    if !inner.is_current(generation) {
+        app.state::<Chain>().stop();
+        return Err("the connection was stopped while it was starting".into());
+    }
+    *lock(&inner.chain) = None;
+    {
+        let mut snapshot = lock(&inner.snapshot);
+        snapshot.state = "connected".into();
+        snapshot.transport = Some("exit-chain".into());
+        snapshot.socks_address = address.to_string();
+        snapshot.status_message = None;
+        snapshot.started_at = Some(now_millis());
+        mark_snapshot_dirty(inner);
+    }
+    app.state::<LanDoor>().retarget(address);
+    if profile.lan_share.enabled {
+        match app.state::<LanDoor>().open(address, &profile.lan_share) {
+            Ok(_) => supervisor_log(inner, "info", "network sharing open".into()),
+            Err(error) => supervisor_log(inner, "warn", format!("could not share on this network: {error}")),
+        }
+    }
+    if profile.system_proxy {
+        apply_proxy_route(app, inner, ProxyRoute::Chain(address));
+    }
+    supervisor_log(inner, "info", format!("direct Exit Chain listening on {address}"));
+    Ok(lock(&inner.snapshot).clone())
+}
+
 /// Brings up a carrier that is not the Aether engine, and everything behind it.
 ///
 /// Blocking to the same point the engine path is: it returns once there is a
@@ -1033,6 +1145,7 @@ fn start_carrier_blocking(
         *snapshot = CoreSnapshot {
             state: "connecting".into(),
             transport: Some(profile.carriers.last().proxy_name().into()),
+            socks_address: profile.socks_address.clone(),
             status_message: Some(format!("Starting {}", profile.carriers.label())),
             started_at: Some(now_millis()),
             ..CoreSnapshot::default()
@@ -1097,20 +1210,6 @@ fn start_carrier_blocking(
         // being silently truncated to the first two.
         other => return Err(format!("a chain of {} hops is not supported", other.len())),
     };
-    *lock(&inner.chain) = Some(chain.clone());
-
-    {
-        let mut snapshot = lock(&inner.snapshot);
-        snapshot.state = "connected".into();
-        snapshot.socks_address = chain.listener().to_string();
-        snapshot.status_message = None;
-        snapshot.started_at = Some(now_millis());
-        // Reported in the field the engine uses for its gateway, because it
-        // answers the same question the screen is asking: where is this
-        // leaving from.
-        snapshot.endpoint = leaving_from;
-        mark_snapshot_dirty(inner);
-    }
     supervisor_log(
         inner,
         "info",
@@ -1120,10 +1219,6 @@ fn start_carrier_blocking(
             chain.listener()
         ),
     );
-    // The network has just proved it reaches the outside, which is the only
-    // moment the second MASQUE-in-MASQUE device can be registered at all. See
-    // `mim_identity`.
-    crate::mim_identity::arm_in_background(app, profile);
     let tun = tun_is_possible(inner, profile.full_tunnel);
     // `engine`, not `chain`: the mihomo instance, as distinct from the carrier
     // chain it is being pointed at.
@@ -1131,7 +1226,7 @@ fn start_carrier_blocking(
     let chain_listener = match engine.start(
         app,
         &ChainRequest {
-            carriers: Some(chain),
+            carriers: Some(chain.clone()),
             settings: &profile.chain,
             listen: listen_port(&profile.socks_address),
             bypass_iran_sites: profile.bypass_iran_sites,
@@ -1142,7 +1237,7 @@ fn start_carrier_blocking(
     ) {
         Ok(address) => {
             supervisor_log(inner, "info", format!("chain listening on {address}"));
-            Some(address)
+            address
         }
         Err(error) => {
             // Fatal here, unlike on the engine path. There the tunnel's own
@@ -1155,19 +1250,33 @@ fn start_carrier_blocking(
             ));
         }
     };
+    if !inner.is_current(generation) {
+        engine.stop();
+        return Err("the connection was stopped while it was starting".into());
+    }
+
+    *lock(&inner.chain) = Some(chain);
+    {
+        // What the screen tells people to point applications at, and what
+        // "This app only" names. Until all hops and mihomo are up, the snapshot
+        // stays "connecting" so the UI never advertises an internal hop port.
+        let mut snapshot = lock(&inner.snapshot);
+        snapshot.state = "connected".into();
+        snapshot.transport = Some(profile.carriers.last().proxy_name().into());
+        snapshot.socks_address = chain_listener.to_string();
+        snapshot.endpoint = leaving_from;
+        snapshot.status_message = None;
+        snapshot.last_error = None;
+        snapshot.started_at = Some(now_millis());
+        mark_snapshot_dirty(inner);
+    }
+    // The network has just proved it reaches the outside, which is the only
+    // moment the second MASQUE-in-MASQUE device can be registered at all. See
+    // `mim_identity`.
+    crate::mim_identity::arm_in_background(app, profile);
+    let chain_listener = Some(chain_listener);
 
     if let Some(address) = chain_listener {
-        // What the screen tells people to point applications at, and what
-        // "This app only" names. Until this it kept the last hop's own port,
-        // which under a chain is a listener that bypasses mihomo entirely --
-        // and with it the datagram rejection and the Iranian-sites bypass that
-        // only mihomo applies. Anything sent there would leave by a route the
-        // app had just promised it would not use.
-        {
-            let mut snapshot = lock(&inner.snapshot);
-            snapshot.socks_address = address.to_string();
-            mark_snapshot_dirty(inner);
-        }
         app.state::<LanDoor>().retarget(address);
         if profile.lan_share.enabled {
             match app.state::<LanDoor>().open(address, &profile.lan_share) {
@@ -1270,6 +1379,12 @@ pub(crate) fn engine_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     set_engine_environment(&mut command, profile);
+    crate::psiphon::configure_handshake_helper(
+        app,
+        &mut command,
+        &config_dir,
+        profile.tls.masque_handshake_via.as_deref(),
+    )?;
     hide_console_window(&mut command);
     Ok(command)
 }
@@ -1363,6 +1478,7 @@ pub(crate) fn set_engine_environment(command: &mut Command, profile: &CoreProfil
     command.env("AETHER_REPROVISION", if profile.auto_reprovision { "1" } else { "0" });
 
     crate::tls_options::clear_inherited(command);
+    set_optional_env(command, "AETHER_HANDSHAKE_VIA", non_empty(profile.tls.masque_handshake_via.as_deref()));
     command.env("AETHER_CONNECT_FAST", if profile.scan_mode == "turbo" { "1" } else { "0" });
     command.env("AETHER_NETWORK_KEY", crate::route_memory::current_network().unwrap_or_else(|| "unknown".into()));
 }
@@ -1398,7 +1514,8 @@ fn launch(
         *guard = Some(child);
     }
 
-    {
+    if supervised {
+        *lock(&inner.aether_hop) = None;
         let mut snapshot = lock(&inner.snapshot);
         *snapshot = CoreSnapshot {
             state: "starting".into(),
@@ -1423,6 +1540,20 @@ fn launch(
             blocking: false,
         };
         mark_snapshot_dirty(inner);
+    } else {
+        *lock(&inner.aether_hop) = Some(AetherHopState {
+            pid,
+            socks_address: profile.socks_address.clone(),
+            transport: Some(transport_label(profile).into()),
+            endpoint: None,
+            connected: false,
+            last_error: None,
+        });
+        let mut snapshot = lock(&inner.snapshot);
+        snapshot.pid = Some(pid);
+        snapshot.core_path = Some(core_path.to_string_lossy().into_owned());
+        snapshot.version = Some(version);
+        mark_snapshot_dirty(inner);
     }
     supervisor_log(inner, "info", session_summary(profile, attempt));
 
@@ -1434,7 +1565,7 @@ fn launch(
     }
     if supervised {
         spawn_exit_monitor(app.clone(), inner.clone(), generation);
-        spawn_route_watch(app.clone(), inner.clone(), generation);
+        spawn_route_watch(app.clone(), inner.clone(), generation, attempt);
     }
 
     Ok(())
@@ -1933,7 +2064,16 @@ fn set_psiphon_region_blocking(
     // not do on the network this feature exists for.
     stop_all_hops(app, inner);
 
-    start_carrier_blocking(app, inner, &profile, generation)
+    match start_carrier_blocking(app, inner, &profile, generation) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(error) => {
+            if !inner.is_current(generation) {
+                Ok(lock(&inner.snapshot).clone())
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -2197,7 +2337,7 @@ const ROUTE_WATCH: Duration = Duration::from_secs(10);
 ///
 /// Nothing in the app noticed, because a handshake through a congested tunnel is
 /// still quick -- so the status chart read healthy while no page would load.
-fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u64) {
+fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u64, mut attempt: u32) {
     thread::spawn(move || {
         let mut streak = 0u32;
         loop {
@@ -2219,7 +2359,10 @@ fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u6
                 return;
             };
             match crate::latency::round_trip_ms(address) {
-                Some(ms) if ms < BAD_ROUTE_MS => streak = 0,
+                Some(ms) if ms < BAD_ROUTE_MS => {
+                    streak = 0;
+                    attempt = 0;
+                }
                 _ => streak += 1,
             }
             if streak < BAD_ROUTE_STREAK {
@@ -2228,80 +2371,56 @@ fn spawn_route_watch(app: AppHandle, inner: Arc<SupervisorInner>, generation: u6
             if !inner.is_current(generation) {
                 return;
             }
-            rescan_bad_route(&app, &inner, generation);
+            recover_bad_route(&app, &inner, generation, attempt);
             return;
         }
     });
 }
 
-/// Reconnects without the cached gateway, keeping everything else as it was.
-///
-/// The transport is deliberately left alone. Alternating H2 and H3 is the answer
-/// to a transport that cannot get through at all; here it plainly can, and the
-/// edge behind it is what went bad -- moving a working transport to one this
-/// network may block would trade a slow tunnel for no tunnel.
-///
-/// The retry budget is untouched for the same reason: this is not a failed
-/// attempt, it is a good connection being replaced with a better one.
-fn rescan_bad_route(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64) {
-    let profile = {
-        let mut guard = lock(&inner.session);
-        let Some(session) = guard.as_mut() else {
-            return;
-        };
-        if session.generation != generation {
+/// Sends a tunnel that cannot carry usable traffic through normal recovery.
+fn recover_bad_route(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64, attempt: u32) {
+    let next = generation + 1;
+    {
+        let mut child = lock(&inner.child);
+        if child.is_none() {
             return;
         }
-        // For the rest of this session. A cache that has already served one bad
-        // gateway has not earned another chance before the next launch.
-        session.profile.quick_reconnect = false;
-        session.attempt = 0;
-        session.profile.clone()
-    };
-
-    supervisor_log(
-        inner,
-        "warn",
-        format!(
-            "this gateway has been slower than {}ms for {} checks in a row; searching for a \n             better one rather than staying on it",
-            BAD_ROUTE_MS as u64, BAD_ROUTE_STREAK
-        ),
-    );
-
-    // Same shape as an explicit reconnect: invalidate, stop, start. Bumping the
-    // generation first stops the old child's monitors from treating the kill
-    // below as a crash and racing this with a retry of their own.
-    let next = inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut sessions = lock(&inner.session);
+        let Some(session) = sessions.as_mut().filter(|session| session.generation == generation) else {
+            return;
+        };
+        // Invalidate the exit monitor before stopping the child we own.
+        if inner.generation.compare_exchange(generation, next, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return;
+        }
+        session.generation = next;
+        mark_unusable_route(session, attempt);
+        if let Some(child) = child.take().as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
     app.state::<Chain>().stop();
-    if let Some(child) = lock(&inner.child).take().as_mut() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    // The proxy is re-applied when the new tunnel reports itself up; leaving it
-    // pointed at the old one would strand traffic in the gap.
-    clear_system_proxy(app, inner);
+    handle_exit(app, inner, next, format!(
+        "The gateway timed out or took at least {}ms for {} consecutive checks",
+        BAD_ROUTE_MS as u64, BAD_ROUTE_STREAK,
+    ));
+}
 
-    *lock(&inner.session) = Some(Session { generation: next, profile: profile.clone(), attempt: 0 });
-    {
-        let mut snapshot = lock(&inner.snapshot);
-        snapshot.state = "reconnecting".into();
-        snapshot.pid = None;
-        snapshot.status_message = Some("Finding a faster gateway".into());
-        mark_snapshot_dirty(inner);
-    }
-    if let Err(error) = launch(app, inner, &profile, 0, next, true) {
-        handle_exit(app, inner, next, error);
-    }
+fn mark_unusable_route(session: &mut Session, attempt: u32) {
+    session.profile.quick_reconnect = false;
+    // The engine can report connected before the first real traffic check.
+    session.attempt = attempt;
 }
 
 fn spawn_exit_monitor(app: AppHandle, inner: Arc<SupervisorInner>, generation: u64) {
     thread::spawn(move || loop {
         thread::sleep(Duration::from_millis(350));
-        if !inner.is_current(generation) {
-            return;
-        }
         let exit = {
             let mut guard = lock(&inner.child);
+            if !inner.is_current(generation) {
+                return;
+            }
             // Taken by a stop, or by a newer session. Either way this process is
             // no longer the one being supervised.
             let Some(child) = guard.as_mut() else {
@@ -2445,7 +2564,13 @@ fn give_up(
 fn handle_exit(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64, reason: String) {
     // A required key that cannot be fetched or parsed cannot be repaired by
     // restarting the same sidecar, including while the kill switch is holding.
-    let detail = lock(&inner.snapshot).last_error.clone();
+    let (detail, h2) = {
+        let snapshot = lock(&inner.snapshot);
+        (snapshot.last_error.clone(), matches!(snapshot.transport.as_deref(),
+            Some("masque-h2" | "wireguard-over-masque-h2")))
+    };
+    let prefer_h3 = h2 && (reason.starts_with("The gateway timed out")
+        || detail.as_deref().is_some_and(|message| message.contains("h2 keepalive")));
     let automatic = lock(&inner.session).as_ref().is_some_and(|session| session.profile.auto_route);
     if let Some(detail) = detail.filter(|message| terminal_ech_failure(message) && !automatic) {
         let profile = {
@@ -2487,7 +2612,7 @@ fn handle_exit(app: &AppHandle, inner: &Arc<SupervisorInner>, generation: u64, r
             snapshot.status_message = Some("Finding another connection method".into());
             mark_snapshot_dirty(inner);
         }
-        schedule_carrier_recovery(app, inner, next, base_profile, attempt, holding);
+        schedule_carrier_recovery(app, inner, next, base_profile, attempt, holding, prefer_h3);
         return;
     }
 
@@ -2656,7 +2781,7 @@ fn profile_for_attempt(base: &CoreProfile, attempt: u32) -> CoreProfile {
     if base.auto_route || base.protocol == "masque" {
         let policy = base.recovery_base.as_ref().map(|r|r.apply(base)).unwrap_or_else(||base.clone());
         let remembered = base.recovery_base.as_ref().map(|_|crate::recovery::EngineRecipe::from_profile(base));
-        let recipes = crate::recovery::recipes(&policy, remembered.as_ref(), None);
+        let recipes = crate::recovery::recipes(&policy, remembered.as_ref(), None, None);
         if let Some(recipe) = recipes.get(attempt as usize % recipes.len()) {
             profile = recipe.apply(base);
         }
@@ -2780,6 +2905,46 @@ fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: S
         .as_ref()
         .is_none_or(|session| session.profile.carriers.is_lone_aether());
 
+    if !engine_owns_route {
+        let hop_now_connected = {
+            let mut hop_guard = lock(&inner.aether_hop);
+            let Some(hop) = hop_guard.as_mut() else {
+                return;
+            };
+            if hop.pid != pid {
+                return;
+            }
+            apply_log_to_aether_hop(&message, hop);
+            hop.connected
+        };
+        let chain_established = lock(&inner.chain).is_some();
+        if !chain_established {
+            return;
+        }
+        let mut snapshot = lock(&inner.snapshot);
+        if snapshot.pid != Some(pid) {
+            return;
+        }
+        let before = snapshot.clone();
+        if message.contains("reconnecting") {
+            snapshot.state = "reconnecting".into();
+        } else if hop_now_connected && snapshot.state == "reconnecting" {
+            snapshot.state = "connected".into();
+            snapshot.status_message = None;
+        }
+        if h2_keepalive_reconnect(&message)
+            || message.contains(" ERROR ")
+            || message.starts_with("ERROR")
+            || message.starts_with("Error:")
+        {
+            snapshot.last_error = Some(strip_logger_prefix(&message));
+        }
+        if *snapshot != before {
+            mark_snapshot_dirty(inner);
+        }
+        return;
+    }
+
     // Whether this line is the one that turned a search into a connection, as
     // opposed to any of the many that arrive while it stays one.
     let mut newly_connected = false;
@@ -2822,7 +2987,14 @@ fn record_log(app: &AppHandle, inner: &SupervisorInner, stream: &str, message: S
     // transport is not getting through right now, and trying the other one is
     // worth more than a second identical pass.
     if !connected && sweep_exhausted(&message) {
-        end_fruitless_sweep(inner);
+        stop_core_for_recovery(inner, pid, "a full sweep found no gateway; trying the other transport");
+    } else if h2_keepalive_reconnect(&message)
+        && lock(&inner.session).as_ref().is_some_and(|session| {
+            session.profile.auto_route && session.profile.auto_reconnect
+                && session.profile.carriers.is_lone_aether()
+        })
+    {
+        stop_core_for_recovery(inner, pid, "H2 keepalive failed; looking for another route");
     }
 
     // The network has just proved it reaches the outside, which is the only
@@ -3019,7 +3191,7 @@ const CARRIER_WATCH: Duration = Duration::from_secs(2);
 /// The caller has stopped the old hops. A kill-switch proxy stays applied
 /// until a replacement route is ready; a user stop invalidates this generation.
 fn schedule_carrier_recovery(app: &AppHandle, inner: &Arc<SupervisorInner>,
-    generation: u64, base: CoreProfile, first_attempt: u32, holding: bool) {
+    generation: u64, base: CoreProfile, first_attempt: u32, holding: bool, prefer_h3: bool) {
     let app=app.clone();
     let inner=inner.clone();
     thread::spawn(move || {
@@ -3033,7 +3205,9 @@ fn schedule_carrier_recovery(app: &AppHandle, inner: &Arc<SupervisorInner>,
             let supervisor=CoreSupervisor{inner:inner.clone()};
             let mut profile=base.clone();
             if base.auto_route {
-                let result=crate::race::search_blocking(app.clone(),supervisor.clone(),base.clone());
+                let result = crate::race::search_blocking(
+                    app.clone(), supervisor.clone(), base.clone(), prefer_h3,
+                );
                 if !inner.is_current(generation) { return; }
                 match result {
                     Ok(report) if report.cancelled => return,
@@ -3063,6 +3237,7 @@ fn schedule_carrier_recovery(app: &AppHandle, inner: &Arc<SupervisorInner>,
                 Ok(_)=>return,
                 Err(error)=>supervisor_log(&inner,"warn",format!("reconnect {attempt}: {error}")),
             }
+            if !inner.is_current(generation) { return; }
             app.state::<Chain>().stop();
             app.state::<LanDoor>().close();
             stop_all_hops(&app,&inner);
@@ -3193,7 +3368,7 @@ fn carrier_died(
 
     if let Some((profile, attempt)) = retry.filter(|(profile,_)|profile.auto_reconnect) {
         if !holding { clear_system_proxy(app, inner); }
-        schedule_carrier_recovery(app, inner, next, profile, attempt, holding);
+        schedule_carrier_recovery(app, inner, next, profile, attempt, holding, false);
         return;
     }
 
@@ -3258,6 +3433,7 @@ fn aether_hop_is_alive(inner: &SupervisorInner) -> bool {
 fn stop_all_hops(app: &AppHandle, inner: &SupervisorInner) {
     stop_carriers(app);
     *lock(&inner.chain) = None;
+    *lock(&inner.aether_hop) = None;
     let mut child = lock(&inner.child).take();
     if let Some(child) = child.as_mut() {
         let _ = child.kill();
@@ -3360,8 +3536,9 @@ const AETHER_HOP_OVERHEAD: Duration = Duration::from_secs(20);
 /// not connect" while the engine was still working, which is the one thing
 /// finding 4 of the Android notes says never to do to a search.
 pub(crate) fn aether_hop_timeout(profile: &CoreProfile) -> Duration {
-    scan_deadline(&profile.scan_mode)
-        + Duration::from_secs(profile.startup_secs)
+    let handoff = profile.tls.handoff_startup_floor();
+    scan_deadline(&profile.scan_mode).max(handoff)
+        + Duration::from_secs(profile.startup_secs).max(handoff)
         + AETHER_HOP_OVERHEAD
 }
 
@@ -3451,7 +3628,10 @@ fn start_aether_hop(
         // A core that died before connecting leaves no child; noticing turns a
         // wait into a message.
         if lock(&inner.child).is_none() {
-            let reported = lock(&inner.snapshot).last_error.clone();
+            let reported = lock(&inner.aether_hop)
+                .as_ref()
+                .and_then(|hop| hop.last_error.clone())
+                .or_else(|| lock(&inner.snapshot).last_error.clone());
             return Err(reported.unwrap_or_else(|| "Aether stopped before it connected".into()));
         }
         thread::sleep(Duration::from_millis(250));
@@ -3617,6 +3797,33 @@ fn current_chain(app: &AppHandle, inner: &SupervisorInner) -> Option<RunningChai
 /// was looking for in the wrong place, and the log ended with Aether listening
 /// and nothing after it.
 fn aether_carrier(inner: &SupervisorInner) -> Option<Carrier> {
+    if let Some(hop) = lock(&inner.aether_hop).clone() {
+        if !hop.connected {
+            return None;
+        }
+        let Ok(socks) = hop.socks_address.parse() else {
+            supervisor_log(
+                inner,
+                "error",
+                format!(
+                    "the tunnel reports itself connected on {}, which is not an address \
+                     anything can be pointed at; treating it as not carrying traffic",
+                    hop.socks_address
+                ),
+            );
+            return None;
+        };
+        return Some(Carrier {
+            kind: CarrierKind::Aether,
+            socks,
+            endpoint: hop
+                .endpoint
+                .as_deref()
+                .and_then(|value| value.parse::<SocketAddr>().ok())
+                .map(|address| address.ip()),
+            carries_quic: transport_carries_quic(hop.transport.as_deref()),
+        });
+    }
     let snapshot = lock(&inner.snapshot);
     if snapshot.state != "connected" {
         return None;
@@ -3860,29 +4067,23 @@ fn terminal_ech_failure(message: &str) -> bool {
         || message.contains("ECH is on but there is no ECH key to offer")
 }
 
-/// Ends a session whose sweep came back empty, so the supervisor's own retry
-/// runs instead of the core quietly repeating itself.
-///
-/// Killing the child is the whole mechanism: the exit monitor sees it go, and
-/// `handle_exit` applies the attempt count, the backoff and the transport
-/// alternation that were already written and never previously reachable from
-/// this state.
-fn end_fruitless_sweep(inner: &SupervisorInner) {
+fn h2_keepalive_reconnect(message: &str) -> bool {
+    message.contains("h2 keepalive") && message.contains("reconnecting")
+}
+
+/// Lets the exit monitor run the app's recovery before the core repeats its own route.
+fn stop_core_for_recovery(inner: &SupervisorInner, pid: u32, reason: &str) {
     let mut guard = lock(&inner.child);
     let Some(child) = guard.as_mut() else {
         return;
     };
-    // Already gone, or on its way: the exit monitor owns it from here.
-    if matches!(child.try_wait(), Ok(Some(_))) {
+    if child.id() != pid || matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    let _ = child.kill();
-    drop(guard);
-    supervisor_log(
-        inner,
-        "warn",
-        "a full sweep found no gateway; trying the other transport rather than repeating it".into(),
-    );
+    if child.kill().is_ok() {
+        drop(guard);
+        supervisor_log(inner, "warn", reason.into());
+    }
 }
 
 /// Turns one line of the engine's output into snapshot state.
@@ -3900,6 +4101,48 @@ fn apply_masque_key_status(message: &str, snapshot: &mut CoreSnapshot) {
         "whiteaesther-masque-pq: hybrid" => snapshot.post_quantum = Some(true),
         "whiteaesther-masque-pq: classical" => snapshot.post_quantum = Some(false),
         _ => {}
+    }
+}
+
+fn apply_log_to_aether_hop(message: &str, hop: &mut AetherHopState) {
+    if message.contains("MASQUE transport: HTTP/2") {
+        hop.transport = Some("masque-h2".into());
+    } else if message.contains("MASQUE transport: HTTP/3") {
+        hop.transport = Some("masque-h3".into());
+    } else if message.contains("validating WireGuard tunnel") {
+        hop.transport = Some("wireguard".into());
+    }
+    if let Some(endpoint) = parse_endpoint(message) {
+        hop.endpoint = Some(endpoint);
+    }
+    const LISTEN_GATES: [&str; 2] = ["socks5 server listening on ", "socks5 listening on "];
+    const FAILURE_MARKERS: [&str; 7] = [
+        "failed", "could not", "cannot", "unable to", "refused", "already in use", "error",
+    ];
+    let lowered = message.to_ascii_lowercase();
+    if !FAILURE_MARKERS.iter().any(|marker| lowered.contains(marker)) {
+        for gate in LISTEN_GATES {
+            let Some(rest) = message.split(gate).nth(1) else {
+                continue;
+            };
+            if let Some(candidate) = rest.split_whitespace().next() {
+                if candidate.parse::<SocketAddr>().is_ok() {
+                    hop.socks_address = candidate.to_string();
+                    hop.connected = true;
+                }
+            }
+            break;
+        }
+    }
+    if message.contains("reconnecting") {
+        hop.connected = false;
+    }
+    if h2_keepalive_reconnect(message)
+        || message.contains(" ERROR ")
+        || message.starts_with("ERROR")
+        || message.starts_with("Error:")
+    {
+        hop.last_error = Some(strip_logger_prefix(message));
     }
 }
 
@@ -3960,7 +4203,11 @@ fn apply_log_to_snapshot(message: &str, snapshot: &mut CoreSnapshot, engine_owns
     }
     // An error and a reconnect are orthogonal: excluding "reconnecting" here hid the most
     // common phrasing for a failed retry ("... FAILED, reconnecting") from every UI surface.
-    if message.contains(" ERROR ") || message.starts_with("ERROR") || message.starts_with("Error:") {
+    if h2_keepalive_reconnect(message)
+        || message.contains(" ERROR ")
+        || message.starts_with("ERROR")
+        || message.starts_with("Error:")
+    {
         snapshot.last_error = Some(strip_logger_prefix(message));
     }
 }
@@ -4021,6 +4268,11 @@ fn stop_inner(inner: &SupervisorInner, app: &AppHandle) -> Result<(), String> {
     stop_carriers(app);
     // The recorded hops die with them. Left set, `current_chain` kept handing
     // the next `set_chain` a Psiphon listener nothing answered on any more.
+    let configured_socks = lock(&inner.session)
+        .as_ref()
+        .map(|session| session.profile.socks_address.clone())
+        .unwrap_or_else(|| CoreSnapshot::default().socks_address);
+    *lock(&inner.aether_hop) = None;
     *lock(&inner.chain) = None;
     // Invalidate first. A retry sleeping out its backoff has no child to kill,
     // and would otherwise launch a process after the user asked it to stop.
@@ -4038,6 +4290,7 @@ fn stop_inner(inner: &SupervisorInner, app: &AppHandle) -> Result<(), String> {
     let mut snapshot = lock(&inner.snapshot);
     snapshot.state = "idle".into();
     snapshot.pid = None;
+    snapshot.socks_address = configured_socks;
     snapshot.transport = None;
     snapshot.endpoint = None;
     snapshot.latency_ms = None;
@@ -4438,6 +4691,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn h2_keepalive_warning_keeps_the_reason_for_automatic_recovery() {
+        let mut snapshot = CoreSnapshot {
+            state: "connected".into(),
+            transport: Some("masque-h2".into()),
+            ..CoreSnapshot::default()
+        };
+        let ping = "[h2] keepalive ping failed: broken pipe";
+        assert!(!h2_keepalive_reconnect(ping));
+        apply_log_to_snapshot(ping, &mut snapshot, true);
+        assert_eq!(snapshot.state, "connected");
+        assert!(snapshot.last_error.is_none());
+
+        let ended = "[-] MASQUE tunnel ended: masque: h2 keepalive: broken pipe; reconnecting";
+        assert!(h2_keepalive_reconnect(ended));
+        apply_log_to_snapshot(ended, &mut snapshot, true);
+        assert_eq!(snapshot.state, "reconnecting");
+        assert!(snapshot.last_error.unwrap().contains("h2 keepalive: broken pipe"));
+        assert!(!h2_keepalive_reconnect("[-] MASQUE tunnel ended: QUIC timeout; reconnecting"));
+    }
 
     #[test]
     fn ech_policy_errors_are_captured_and_distinguished_from_server_rejection() {
@@ -4862,6 +5136,21 @@ mod tests {
         profile.peer = Some("162.159.192.18:443".into());
         profile.carriers = CarrierChain { first: CarrierKind::Psiphon, second: None };
         assert!(profile.validate().is_ok());
+    }
+
+    #[test]
+    fn unusable_retry_keeps_its_place_in_recovery_after_the_core_reports_connected() {
+        let mut current = Session { generation: 1, profile: pinned("custom-first"), attempt: 0 };
+        current.profile.auto_reconnect = true;
+        current.profile.quick_reconnect = true;
+        mark_unusable_route(&mut current, 1);
+        let mut session = Some(current);
+        let ExitDecision::Retry { attempt, profile } = decide_exit(&mut session, 1, false) else {
+            panic!("expected another retry");
+        };
+        assert_eq!(attempt, 2);
+        assert!(!profile.quick_reconnect);
+        assert_eq!(profile_for_attempt(&profile, attempt).endpoint_mode, "automatic");
     }
 
     #[test]
@@ -5382,6 +5671,80 @@ mod tests {
         profile = CoreProfile::default();
         profile.fragment_delay = "0".into();
         profile.validate().unwrap();
+    }
+
+    #[test]
+    fn apply_log_to_aether_hop_tracks_listener_and_ignores_failures() {
+        let mut hop = AetherHopState {
+            pid: 42,
+            socks_address: "127.0.0.1:43500".into(),
+            transport: None,
+            endpoint: None,
+            connected: false,
+            last_error: None,
+        };
+        apply_log_to_aether_hop(
+            "[+] [masque] MASQUE transport: HTTP/2 (TCP) to 162.159.198.205:443",
+            &mut hop,
+        );
+        assert_eq!(hop.transport.as_deref(), Some("masque-h2"));
+        assert!(!hop.connected);
+
+        apply_log_to_aether_hop("[+] using cloudflare edge 162.159.198.205:443", &mut hop);
+        assert_eq!(hop.endpoint.as_deref(), Some("162.159.198.205:443"));
+
+        apply_log_to_aether_hop(
+            "failed: socks5 server listening on 127.0.0.1:43576",
+            &mut hop,
+        );
+        assert!(!hop.connected);
+
+        apply_log_to_aether_hop(
+            "[+] socks5 server listening on 127.0.0.1:43576 (this device only, no password)",
+            &mut hop,
+        );
+        assert!(hop.connected);
+        assert_eq!(hop.socks_address, "127.0.0.1:43576");
+
+        apply_log_to_aether_hop("[-] MASQUE tunnel ended; reconnecting", &mut hop);
+        assert!(!hop.connected);
+    }
+
+    #[test]
+    fn aether_carrier_uses_hop_state_without_touching_public_snapshot() {
+        let supervisor = CoreSupervisor::new();
+        {
+            let mut snapshot = lock(&supervisor.inner.snapshot);
+            snapshot.state = "connecting".into();
+            snapshot.socks_address = "127.0.0.1:1819".into();
+            snapshot.transport = Some("psiphon".into());
+        }
+        *lock(&supervisor.inner.aether_hop) = Some(AetherHopState {
+            pid: 99,
+            socks_address: "127.0.0.1:43576".into(),
+            transport: Some("masque-h2".into()),
+            endpoint: Some("162.159.198.205:443".into()),
+            connected: false,
+            last_error: None,
+        });
+        assert!(aether_carrier(&supervisor.inner).is_none());
+
+        lock(&supervisor.inner.aether_hop)
+            .as_mut()
+            .expect("hop state")
+            .connected = true;
+        let carrier = aether_carrier(&supervisor.inner).expect("connected hop carrier");
+        assert_eq!(carrier.kind, CarrierKind::Aether);
+        assert_eq!(carrier.socks, "127.0.0.1:43576".parse().unwrap());
+        assert_eq!(
+            carrier.endpoint,
+            Some("162.159.198.205".parse().unwrap())
+        );
+
+        let snapshot = lock(&supervisor.inner.snapshot);
+        assert_eq!(snapshot.state, "connecting");
+        assert_eq!(snapshot.socks_address, "127.0.0.1:1819");
+        assert_eq!(snapshot.transport.as_deref(), Some("psiphon"));
     }
 }
 
