@@ -116,3 +116,13 @@ test("recipe echResolver fills only when blank while noize and disableGrease app
   const custom = profileForWinner({ ...DEFAULT_PROFILE, echResolver: "https://1.1.1.1/dns-query" }, winner({ recipe }));
   assert.equal(custom.echResolver, "https://1.1.1.1/dns-query");
 });
+
+test("automatic psiphon solo and mixed wins clear a locked exit country", () => {
+  const locked = { ...DEFAULT_PROFILE, psiphon: { egressRegion: "IT" } };
+  assert.equal(profileForWinner(locked, winner({ carrier: "psiphon" })).psiphon.egressRegion, "");
+  assert.equal(
+    profileForWinner(locked, winner({ carrier: "aether", secondCarrier: "psiphon" })).psiphon.egressRegion,
+    "",
+  );
+  assert.equal(profileForWinner(locked, winner({ carrier: "aether" })).psiphon.egressRegion, "IT");
+});

@@ -27,10 +27,12 @@ export function profileForWinner(profile: ConnectionProfile, winner: RaceWinner)
     recipe?.echResolver && !profile.echResolver?.trim()
       ? recipe.echResolver
       : profile.echResolver;
+  const usesPsiphon = winner.carrier === "psiphon" || winner.secondCarrier === "psiphon";
   return {
     ...profile,
     directExitChain: false,
     carriers: { first: winner.carrier, second: winner.secondCarrier ?? null },
+    psiphon: usesPsiphon ? { ...profile.psiphon, egressRegion: "" } : profile.psiphon,
     protocol: winner.protocol ?? profile.protocol,
     masqueTransport: winner.masqueTransport ?? profile.masqueTransport,
     fragmentClientHello: winner.fragmentClientHello ?? profile.fragmentClientHello,

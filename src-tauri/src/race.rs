@@ -99,6 +99,11 @@ impl RaceWinner {
             first: parse_carrier(&self.carrier),
             second: self.second_carrier.as_deref().map(parse_carrier),
         };
+        // Automatic races Psiphon with an empty egress region ("Best available").
+        // Clear any pinned region so the winning session matches what was verified.
+        if self.carrier == "psiphon" || self.second_carrier.as_deref() == Some("psiphon") {
+            profile.psiphon.egress_region.clear();
+        }
         if let Some(mode) = &self.endpoint_mode {
             profile.endpoint_mode = mode.clone();
         }
@@ -170,11 +175,12 @@ fn has_exit_chain_nodes(chain: &ChainSettings) -> bool {
 }
 
 fn has_aether_identity(app: &AppHandle) -> bool {
-    app.path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("identity").join("aether.toml"))
-        .is_some_and(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
+    let Some(dir) = app.path().app_config_dir().ok().map(|d| d.join("identity")) else {
+        return false;
+    };
+    ["aether.toml", "aether-masque.toml", "aether-store.toml"]
+        .iter()
+        .any(|name| dir.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
 fn mixed_chain_specs(available: &[CarrierKind], has_identity: bool) -> Vec<MixedChainSpec> {
@@ -1331,11 +1337,27 @@ mod tests {
 
         let direct_winner = RaceWinner {
             direct_exit_chain: true,
-            ..chain_winner
+            ..chain_winner.clone()
         };
         let applied_direct = direct_winner.apply(&base);
         assert!(applied_direct.direct_exit_chain);
         assert!(!applied_direct.chain.through_tunnel);
+
+        let mut with_region = CoreProfile::default();
+        with_region.psiphon.egress_region = "IT".into();
+        let solo_psiphon = RaceWinner {
+            carrier: "psiphon".into(),
+            second_carrier: None,
+            ..chain_winner.clone()
+        };
+        assert_eq!(solo_psiphon.apply(&with_region).psiphon.egress_region, "");
+        assert_eq!(chain_winner.apply(&with_region).psiphon.egress_region, "");
+        let aether_only = RaceWinner {
+            carrier: "aether".into(),
+            second_carrier: None,
+            ..chain_winner
+        };
+        assert_eq!(aether_only.apply(&with_region).psiphon.egress_region, "IT");
     }
 
     #[test]

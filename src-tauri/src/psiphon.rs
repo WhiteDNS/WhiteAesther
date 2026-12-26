@@ -437,6 +437,12 @@ impl Psiphon {
             });
         }
 
+        let startup_msg = match settings.egress_region.trim() {
+            "" => "Psiphon is starting (best available country)".to_string(),
+            region => format!("Psiphon is starting (exit country: {region})"),
+        };
+        app.state::<CoreSupervisor>().record("psiphon", "info", startup_msg);
+
         match self.wait_for_tunnel(generation, budget) {
             Ok(address) => {
                 app.state::<CoreSupervisor>().record(
@@ -584,18 +590,36 @@ fn apply_notice(app: &AppHandle, inner: &Arc<Inner>, notice: &Notice) {
             let _ = std::fs::write(path, bytes);
         }
     }
-    if let Some(message) = reportable {
+    if let Some((level, message)) = reportable {
         app.state::<CoreSupervisor>()
-            .record("psiphon", "warn", message);
+            .record("psiphon", level, message);
     }
 }
 
-/// Applies one notice to the snapshot, returning anything the user should see.
-fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> Option<String> {
+/// Applies one notice to the snapshot, returning `(level, message)` for the user log.
+fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> Option<(&'static str, String)> {
     match notice.notice_type.as_str() {
         "ListeningSocksProxyPort" => {
             if let Some(port) = notice.data.get("port").and_then(|v| v.as_u64()) {
                 snapshot.socks_port = u16::try_from(port).ok();
+            }
+        }
+        "CandidateServers" => {
+            let region = notice
+                .data
+                .get("region")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let count = notice.data.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+            if !region.is_empty() && count < 25 {
+                return Some((
+                    "warn",
+                    format!(
+                        "Psiphon found only {count} servers for {region}; if connecting stalls, \
+                         switch exit country to Best available"
+                    ),
+                ));
             }
         }
         "Tunnels" => {
@@ -615,6 +639,7 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
                 // handles into an outage we caused.
                 snapshot.state = "connecting".into();
                 snapshot.status_message = Some("Reconnecting".into());
+                return Some(("warn", "Psiphon tunnel dropped; reconnecting".into()));
             }
         }
         "AvailableEgressRegions" => {
@@ -630,6 +655,9 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
                 .get("serverRegion")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
+            if let Some(region) = snapshot.exit_region.as_deref() {
+                return Some(("info", format!("Psiphon connected via {region}")));
+            }
         }
         // Psiphon gave up. It says so before it exits, and the reason is worth
         // far more than the exit itself: measured on a fresh data directory,
@@ -654,7 +682,7 @@ fn apply_notice_to_snapshot(snapshot: &mut PsiphonSnapshot, notice: &Notice) -> 
                 .data
                 .get("message")
                 .and_then(|v| v.as_str())
-                .map(str::to_string);
+                .map(|msg| ("warn", msg.to_string()));
         }
         _ => {}
     }
@@ -876,8 +904,24 @@ mod tests {
     }
 
     /// Feeds one notice through the same function production uses.
-    fn apply(snapshot: &mut PsiphonSnapshot, json: &str) -> Option<String> {
+    fn apply(snapshot: &mut PsiphonSnapshot, json: &str) -> Option<(&'static str, String)> {
         apply_notice_to_snapshot(snapshot, &notice(json))
+    }
+
+    #[test]
+    fn low_capacity_region_warns_user_to_try_best_available() {
+        let mut snapshot = PsiphonSnapshot::default();
+        let (level, msg) = apply(
+            &mut snapshot,
+            r#"{"noticeType":"CandidateServers","data":{"count":9,"region":"IT"}}"#,
+        )
+        .expect("low capacity warning");
+        assert_eq!(level, "warn");
+        assert!(msg.contains("9 servers for IT"), "{msg}");
+        assert!(msg.contains("Best available"), "{msg}");
+        assert!(
+            apply(&mut snapshot, r#"{"noticeType":"CandidateServers","data":{"count":430,"region":""}}"#).is_none()
+        );
     }
 
     #[test]
@@ -922,10 +966,11 @@ mod tests {
         // handles into an outage we caused.
         let mut snapshot = PsiphonSnapshot::default();
         apply(&mut snapshot, r#"{"noticeType":"Tunnels","data":{"count":1}}"#);
-        apply(&mut snapshot, r#"{"noticeType":"Tunnels","data":{"count":0}}"#);
+        let dropped = apply(&mut snapshot, r#"{"noticeType":"Tunnels","data":{"count":0}}"#);
         assert_eq!(snapshot.state, "connecting");
         assert_eq!(snapshot.status_message.as_deref(), Some("Reconnecting"));
         assert!(snapshot.last_error.is_none(), "a reconnect is not an error");
+        assert_eq!(dropped.map(|(level, _)| level), Some("warn"));
     }
 
     #[test]
