@@ -167,6 +167,16 @@ rots between releases, and this one can only go stale when the bundle does.
 Tor publishes no expert bundle for `windows-aarch64` or `linux-aarch64`. Builds for those targets
 ship without the Tor carrier, and the application offers only the carriers it actually has.
 
+## FilterNet
+
+The offline network censorship diagnostics and pre-flight fingerprinting sidecar. WhiteAesther ships
+the `filternet` executable inside its installers and runs it with remote region fetches disabled so
+all probes rely strictly on bundled regional JSON definitions (`src-tauri/assets/filternet/`).
+
+- Upstream: <https://github.com/v7lthronyx1/filternet> — version `2.5.1` (`0b0054c`)
+- Licence: MIT License — the full text is in `licenses/filternet-MIT.txt`
+- Copyright: Aiden Azad / V7lthronyx
+
 ## Iran routing lists
 
 The lists behind "Iranian sites bypass the tunnel": the IP ranges allocated to Iran, and the

@@ -34,7 +34,8 @@
       "binaries/aether",
       "binaries/mihomo",
       "binaries/psiphon-tunnel-core",
-      "binaries/xray"
+      "binaries/xray",
+      "binaries/filternet"
     ],
     "resources": {
       "../LICENSE": "licenses/whiteaesther-AGPL-3.0.txt",
@@ -47,7 +48,9 @@
       "../licenses/lyrebird-BSD-3-Clause.txt": "licenses/lyrebird-BSD-3-Clause.txt",
       "binaries/xray-manifest.json": "xray-manifest.json",
       "../licenses/xray-core-MPL-2.0.txt": "licenses/xray-core-MPL-2.0.txt",
-      "../licenses/bpb-worker-GPL-3.0.txt": "licenses/bpb-worker-GPL-3.0.txt"
+      "../licenses/bpb-worker-GPL-3.0.txt": "licenses/bpb-worker-GPL-3.0.txt",
+      "assets/filternet/*": "filternet/",
+      "../licenses/filternet-MIT.txt": "licenses/filternet-MIT.txt"
     },
     "icon": [
       "icons/32x32.png",
