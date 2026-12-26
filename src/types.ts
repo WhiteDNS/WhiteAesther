@@ -324,6 +324,7 @@ export interface ConnectionProfile {
    * way out, not the thing that tries one.
    */
   autoRoute: boolean;
+  directExitChain?: boolean;
   /**
    * Which way out of the network to use.
    *
@@ -352,7 +353,7 @@ export interface CoreSnapshot {
   pid: number | null;
   corePath: string | null;
   version: string | null;
-  transport: "masque-h2" | "masque-h3" | "wireguard" | "warp-in-warp" | "masque-in-masque" | "wireguard-over-masque-h2" | "wireguard-over-masque-h3" | null;
+  transport: "masque-h2" | "masque-h3" | "wireguard" | "warp-in-warp" | "masque-in-masque" | "wireguard-over-masque-h2" | "wireguard-over-masque-h3" | "exit-chain" | null;
   postQuantum: boolean | null;
   endpoint: string | null;
   socksAddress: string;

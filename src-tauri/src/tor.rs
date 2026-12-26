@@ -251,6 +251,16 @@ impl Tor {
         self.start_with_budget(app, settings, None, budget)
     }
 
+    pub fn start_for_search_via(
+        &self,
+        app: &AppHandle,
+        settings: &TorSettings,
+        upstream: Option<SocketAddr>,
+        budget: Duration,
+    ) -> Result<SocketAddr, String> {
+        self.start_with_budget(app, settings, upstream, budget)
+    }
+
     fn start_with_budget(&self, app: &AppHandle, settings: &TorSettings, upstream: Option<SocketAddr>, budget: Duration) -> Result<SocketAddr, String> {
         let deadline = Instant::now() + budget;
         settings.validate()?;

@@ -78,3 +78,41 @@ test("a carrier that is not the engine leaves the engine's settings alone", () =
   assert.equal(session.fragmentClientHello, false);
   assert.equal(session.endpointMode, profile.endpointMode);
 });
+
+test("mixed two-hop winners and direct exit chain fallback are preserved", () => {
+  const mixed = profileForWinner(DEFAULT_PROFILE, winner({ carrier: "aether", secondCarrier: "psiphon" }));
+  assert.deepEqual(mixed.carriers, { first: "aether", second: "psiphon" });
+  assert.equal(mixed.directExitChain, false);
+
+  const direct = profileForWinner(
+    { ...DEFAULT_PROFILE, chain: { ...DEFAULT_PROFILE.chain, enabled: true, throughTunnel: true } },
+    winner({ directExitChain: true }),
+  );
+  assert.equal(direct.directExitChain, true);
+  assert.equal(direct.chain.throughTunnel, false);
+});
+
+test("recipe echResolver fills only when blank while noize and disableGrease apply", () => {
+  const recipe = {
+    protocol: "masque" as const,
+    masqueTransport: "h2" as const,
+    fragmentClientHello: true,
+    helloShape: "records" as const,
+    fragmentSize: "16-32",
+    fragmentDelay: "2-10",
+    fragmentSni: true,
+    ech: "auto",
+    ipFamily: "both" as const,
+    scanMode: "turbo" as const,
+    noize: "aggressive" as const,
+    disableGrease: true,
+    echResolver: "https://9.9.9.9/dns-query",
+  };
+  const blank = profileForWinner(DEFAULT_PROFILE, winner({ recipe }));
+  assert.equal(blank.noize, "aggressive");
+  assert.equal(blank.disableGrease, true);
+  assert.equal(blank.echResolver, "https://9.9.9.9/dns-query");
+
+  const custom = profileForWinner({ ...DEFAULT_PROFILE, echResolver: "https://1.1.1.1/dns-query" }, winner({ recipe }));
+  assert.equal(custom.echResolver, "https://1.1.1.1/dns-query");
+});

@@ -56,6 +56,7 @@ fn discover_with<F, C>(
     limit: usize,
     budget: Duration,
     remembered: Vec<ScanCandidate>,
+    pre_flight: Option<&crate::network_diag::NetworkPreFlightHint>,
     mut probe: F,
     can_continue: C,
 ) -> Result<ScanOutcome, String>
@@ -68,7 +69,7 @@ where
     let required_checks = if handoff.is_zero() { 2 } else { 1 };
     let mut candidates = Vec::new();
     let mut diagnostics = Vec::new();
-    let mut recipes = recovery::recipes(p, None, None)
+    let mut recipes = recovery::recipes(p, None, None, pre_flight)
         .into_iter()
         .filter(|r| r.protocol == "masque")
         .collect::<Vec<_>>();
@@ -299,11 +300,15 @@ fn scan_blocking(
         "thorough" => 360,
         _ => 210,
     }).max(p.tls.handoff_startup_floor() * 2);
+    let pre_flight = network
+        .as_deref()
+        .and_then(|net| crate::network_diag::load_cached_preflight(app, net));
     let outcome = discover_with(
         p,
         limit,
         budget,
         hints,
+        pre_flight.as_ref(),
         |profile, action, budget| {
             let extra = match action {
                 ProbeAction::Scan => vec![
@@ -586,6 +591,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(210),
             vec![],
+            None,
             |p, _, _| {
                 if p.hello_shape == "records" {
                     Ok(vec![ScanCandidate {
@@ -615,6 +621,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(210),
             vec![],
+            None,
             |_, action, _| {
                 if action == ProbeAction::Scan {
                     Ok(vec![ScanCandidate {
@@ -638,6 +645,7 @@ mod discovery_tests {
             1,
             Duration::from_millis(100),
             vec![],
+            None,
             |_, action, _| {
                 assert!(
                     action == ProbeAction::Scan,
@@ -666,6 +674,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(10),
             vec![],
+            None,
             |_, _, _| panic!("cancelled"),
             || false
         )
@@ -676,6 +685,7 @@ mod discovery_tests {
             1,
             Duration::from_secs(10),
             vec![],
+            None,
             |_, _, _| {
                 calls += 1;
                 Err("HTTP 429 Retry-After 3600".into())

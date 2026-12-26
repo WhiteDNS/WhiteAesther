@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 const MAX_LOGS: usize = 1_000;
 /// A permanently refused identity would otherwise retry forever, which reads on
 /// screen as an endless "connecting" and keeps the network busy for nothing.
-const MAX_ATTEMPTS: u32 = 12;
+const MAX_ATTEMPTS: u32 = 18;
 /// 3s, 6s, 12s, 24s, 48s, then a minute between attempts.
 const BASE_RETRY_SECS: u64 = 3;
 const MAX_RETRY_SECS: u64 = 60;
@@ -183,6 +183,9 @@ pub struct CoreProfile {
     /// someone who went and chose one meant by choosing it.
     #[serde(default = "yes")]
     pub auto_route: bool,
+    /// Run the user's configured Exit Chain directly with no outer carrier.
+    #[serde(default)]
+    pub direct_exit_chain: bool,
     /// The second hop, and where its nodes come from.
     pub chain: ChainSettings,
     /// How the Psiphon carrier should run. Ignored unless `carrier` selects it.
@@ -249,6 +252,7 @@ impl Default for CoreProfile {
             keepalive_secs: 25,
             auto_reconnect: true,
             auto_route: true,
+            direct_exit_chain: false,
             chain: ChainSettings::default(),
             psiphon: crate::psiphon::PsiphonSettings::default(),
             tor: crate::tor::TorSettings::default(),
@@ -855,6 +859,7 @@ impl CoreSupervisor {
 
     pub fn shutdown(&self, app: &AppHandle) {
         self.cancel_scan();
+        app.state::<crate::network_diag::NetworkDiagManager>().stop();
         let _ = stop_inner(&self.inner, app);
     }
 }
@@ -983,6 +988,23 @@ fn start_core_blocking(
     // is no gateway to hunt, no transport to alternate, and nothing to read out
     // of log prose. The session above is still claimed first, so a stop and a
     // second connect behave the same way whichever carrier is running.
+    if profile.direct_exit_chain && profile.chain.enabled {
+        return match start_direct_exit_chain_blocking(app, inner, &profile, generation) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                *lock(&inner.session) = None;
+                app.state::<Chain>().stop();
+                let mut snapshot = lock(&inner.snapshot);
+                snapshot.state = "error".into();
+                snapshot.pid = None;
+                snapshot.status_message = None;
+                snapshot.last_error = Some(error.clone());
+                mark_snapshot_dirty(inner);
+                Err(error)
+            }
+        };
+    }
+
     if !profile.carriers.is_lone_aether() {
         return match start_carrier_blocking(app, inner, &profile, generation) {
             Ok(snapshot) => Ok(snapshot),
@@ -1011,6 +1033,67 @@ fn start_core_blocking(
             Err(error)
         }
     }
+}
+
+fn start_direct_exit_chain_blocking(
+    app: &AppHandle,
+    inner: &Arc<SupervisorInner>,
+    profile: &CoreProfile,
+    generation: u64,
+) -> Result<CoreSnapshot, String> {
+    {
+        let mut snapshot = lock(&inner.snapshot);
+        *snapshot = CoreSnapshot {
+            state: "connecting".into(),
+            transport: Some("exit-chain".into()),
+            status_message: Some("Starting direct Exit Chain".into()),
+            started_at: Some(now_millis()),
+            ..CoreSnapshot::default()
+        };
+        mark_snapshot_dirty(inner);
+    }
+    supervisor_log(inner, "info", "starting direct Exit Chain without an outer carrier".into());
+    let mut settings = profile.chain.clone();
+    settings.through_tunnel = false;
+    let tun = tun_is_possible(inner, profile.full_tunnel);
+    let address = app.state::<Chain>().start(
+        app,
+        &ChainRequest {
+            carriers: None,
+            settings: &settings,
+            listen: listen_port(&profile.socks_address),
+            bypass_iran_sites: profile.bypass_iran_sites,
+            tun,
+            resolvers: profile.dns.clone(),
+            routes: chain_routes(app, profile),
+        },
+    )?;
+    if !inner.is_current(generation) {
+        app.state::<Chain>().stop();
+        return Err("the connection was stopped while it was starting".into());
+    }
+    *lock(&inner.chain) = None;
+    {
+        let mut snapshot = lock(&inner.snapshot);
+        snapshot.state = "connected".into();
+        snapshot.transport = Some("exit-chain".into());
+        snapshot.socks_address = address.to_string();
+        snapshot.status_message = None;
+        snapshot.started_at = Some(now_millis());
+        mark_snapshot_dirty(inner);
+    }
+    app.state::<LanDoor>().retarget(address);
+    if profile.lan_share.enabled {
+        match app.state::<LanDoor>().open(address, &profile.lan_share) {
+            Ok(_) => supervisor_log(inner, "info", "network sharing open".into()),
+            Err(error) => supervisor_log(inner, "warn", format!("could not share on this network: {error}")),
+        }
+    }
+    if profile.system_proxy {
+        apply_proxy_route(app, inner, ProxyRoute::Chain(address));
+    }
+    supervisor_log(inner, "info", format!("direct Exit Chain listening on {address}"));
+    Ok(lock(&inner.snapshot).clone())
 }
 
 /// Brings up a carrier that is not the Aether engine, and everything behind it.
@@ -2648,7 +2731,7 @@ fn profile_for_attempt(base: &CoreProfile, attempt: u32) -> CoreProfile {
     if base.auto_route || base.protocol == "masque" {
         let policy = base.recovery_base.as_ref().map(|r|r.apply(base)).unwrap_or_else(||base.clone());
         let remembered = base.recovery_base.as_ref().map(|_|crate::recovery::EngineRecipe::from_profile(base));
-        let recipes = crate::recovery::recipes(&policy, remembered.as_ref(), None);
+        let recipes = crate::recovery::recipes(&policy, remembered.as_ref(), None, None);
         if let Some(recipe) = recipes.get(attempt as usize % recipes.len()) {
             profile = recipe.apply(base);
         }

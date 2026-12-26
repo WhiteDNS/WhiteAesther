@@ -15,17 +15,33 @@ export function profileForWinner(profile: ConnectionProfile, winner: RaceWinner)
     fragmentSni: profile.fragmentSni, ech: profile.ech, ipFamily: profile.ipFamily, scanMode: profile.scanMode,
     masqueSni: profile.masqueSni,
   };
+  if (winner.directExitChain) {
+    return {
+      ...profile,
+      directExitChain: true,
+      chain: { ...profile.chain, throughTunnel: false },
+    };
+  }
+  const recipe = winner.recipe;
+  const echResolver =
+    recipe?.echResolver && !profile.echResolver?.trim()
+      ? recipe.echResolver
+      : profile.echResolver;
   return {
     ...profile,
-    carriers: { first: winner.carrier, second: null },
+    directExitChain: false,
+    carriers: { first: winner.carrier, second: winner.secondCarrier ?? null },
     protocol: winner.protocol ?? profile.protocol,
     masqueTransport: winner.masqueTransport ?? profile.masqueTransport,
     fragmentClientHello: winner.fragmentClientHello ?? profile.fragmentClientHello,
     ech: winner.ech ?? profile.ech,
     endpointMode: winner.endpointMode ?? profile.endpointMode,
     peer: winner.peer ?? profile.peer,
-    ...(winner.recipe ?? {}),
+    ...(recipe ?? {}),
+    noize: recipe?.noize ?? profile.noize,
+    disableGrease: recipe?.disableGrease ?? profile.disableGrease,
+    echResolver,
     tor: winner.tor ?? profile.tor,
-    recoveryBase: winner.recipe ? recoveryBase : profile.recoveryBase,
+    recoveryBase: recipe ? recoveryBase : profile.recoveryBase,
   };
 }
