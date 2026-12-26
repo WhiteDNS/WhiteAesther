@@ -52,8 +52,14 @@ pub const MAX_NETWORKS: usize = 32;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Route {
-    /// As the profile names it: `aether`, `psiphon`, `tor`.
+    /// As the profile names it: `aether`, `psiphon`, `tor`, `worker`.
     pub carrier: String,
+    /// Optional second hop carrier for remembered mixed two-hop chains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_carrier: Option<String>,
+    /// True when the winning route was the direct Exit Chain without an outer carrier.
+    #[serde(default)]
+    pub direct_exit_chain: bool,
     /// The engine's protocol, for an engine route.
     #[serde(default)]
     pub protocol: Option<String>,
@@ -76,7 +82,7 @@ pub struct Route {
 
 impl Route {
     pub fn is_engine(&self) -> bool {
-        self.carrier == "aether"
+        self.carrier == "aether" && self.second_carrier.is_none() && !self.direct_exit_chain
     }
 }
 
@@ -130,6 +136,8 @@ pub struct Recall {
     /// The engine route to carry into its lane, when there is one and the
     /// engine has not lost the lead here.
     pub engine_route: Option<Route>,
+    /// The last fresh winning route of any kind (solo, mixed chain, or direct exit chain).
+    pub last_route: Option<Route>,
     /// The remedy the engine's last failure here named.
     pub remedy: Option<Remedy>,
 }
@@ -176,7 +184,11 @@ impl RouteMemory {
             .filter(|route| route.is_engine())
             .filter(|_| fresh(entry.won_at, FORGET_AFTER))
             .filter(|_| !engine_out_of_lead);
-        Recall { engine_route, remedy: entry.remedy }
+        let last_route = entry
+            .route
+            .clone()
+            .filter(|_| fresh(entry.won_at, FORGET_AFTER));
+        Recall { engine_route, last_route, remedy: entry.remedy }
     }
 
     /// A route carried traffic here. An engine win clears the engine's
@@ -253,6 +265,22 @@ fn key_of(parts: &[String]) -> Option<String> {
 /// in which case nothing is remembered and nothing is recalled.
 pub fn current_network() -> Option<String> {
     key_of(&stable_parts(platform::identity()?))
+}
+
+/// The default gateway address of the adapter the default route leaves by.
+pub fn network_gateway() -> Option<String> {
+    let mut fallback: Option<String> = None;
+    for part in platform::identity().unwrap_or_default() {
+        if let Some(ip) = part.strip_prefix("gw ").map(str::trim).filter(|s| !s.is_empty()) {
+            if ip.parse::<Ipv4Addr>().is_ok() {
+                return Some(ip.to_string());
+            }
+            if fallback.is_none() {
+                fallback = Some(ip.to_string());
+            }
+        }
+    }
+    fallback
 }
 
 /// The resolvers of the adapter the default route leaves by, as the network
@@ -600,7 +628,7 @@ mod tests {
         memory.record_win(HOME, h2_split(), 20);
         assert_eq!(
             memory.recall(HOME, 30),
-            Recall { engine_route: Some(h2_split()), remedy: None }
+            Recall { engine_route: Some(h2_split()), last_route: Some(h2_split()), remedy: None }
         );
     }
 
