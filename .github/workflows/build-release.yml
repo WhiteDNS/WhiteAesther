@@ -609,10 +609,24 @@ jobs:
             else
               flags+=(--generate-notes)
             fi
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              target_args=(--verify-tag)
+            else
+              target_args=(--target "${GITHUB_SHA}")
+            fi
             gh release create "$tag" release-assets/* \
-              --target "${GITHUB_SHA}" \
+              "${target_args[@]}" \
               --title "WhiteAesther $tag" \
               ${flags[@]+"${flags[@]}"}
           fi
           echo "Released $tag from ${GITHUB_SHA}"
           gh release view "$tag" --json url --jq .url
+
+      - name: Save packaged release bundle on publish failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: whiteaesther-release-bundle
+          path: release-assets/
+          if-no-files-found: ignore
+          retention-days: 7
