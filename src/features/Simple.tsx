@@ -835,6 +835,7 @@ const TRANSPORT_NAMES: Record<string, string> = {
   psiphon: "Psiphon",
   tor: "Tor",
   worker: "Cloudflare Worker",
+  "exit-chain": "Exit Chain",
 };
 
 export function transportName(value: CoreSnapshot["transport"]): string {

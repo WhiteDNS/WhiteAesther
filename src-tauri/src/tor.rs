@@ -359,6 +359,9 @@ impl Tor {
                 Ok(address)
             }
             Err(error) => {
+                if inner.generation.load(Ordering::SeqCst) != generation {
+                    return Err(error);
+                }
                 self.stop();
                 let mut snapshot = lock(&inner.snapshot);
                 snapshot.state = "error".into();

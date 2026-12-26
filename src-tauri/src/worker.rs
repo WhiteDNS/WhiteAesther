@@ -913,6 +913,9 @@ impl Worker {
                 Ok(address)
             }
             Err(error) => {
+                if self.inner.generation.load(Ordering::SeqCst) != generation {
+                    return Err(deployment.redact(&error));
+                }
                 let error = deployment.redact(&error);
                 self.stop(app);
                 let mut snapshot = lock(&self.inner.snapshot);
